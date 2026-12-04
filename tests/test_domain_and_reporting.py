@@ -1,0 +1,119 @@
+import unittest
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
+from vacancies_search.application.search import SearchService
+from vacancies_search.domain.models import Job, SearchRequest
+from vacancies_search.domain.policies import belarus_status, detect_work_mode, english_status
+from vacancies_search.reporting.markdown import render_markdown
+
+
+NOW = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
+BASE_JOB = Job(
+    "example", "Python Developer", "Example", "https://example.test/1",
+    description="English B2 required. Work from Belarus.",
+    location="Worldwide", work_mode="remote", published_at=NOW - timedelta(hours=4),
+)
+
+
+class FakeSource:
+    name = "example"
+
+    def __init__(self, jobs):
+        self.jobs = jobs
+
+    def fetch(self, request):
+        return self.jobs
+
+
+class BrokenSource:
+    name = "broken"
+
+    def fetch(self, request):
+        raise TimeoutError("источник не ответил")
+
+
+class SearchTests(unittest.TestCase):
+    def search(self, jobs, **filters):
+        return SearchService([FakeSource(jobs)]).search(SearchRequest(**filters), now=NOW)
+
+    def test_exact_time_boundaries_and_disjoint_buckets(self):
+        ages = [
+            timedelta(hours=24),
+            timedelta(hours=24, seconds=1),
+            timedelta(days=3),
+            timedelta(days=3, seconds=1),
+            timedelta(days=7),
+            timedelta(days=7, seconds=1),
+        ]
+        jobs = [
+            replace(BASE_JOB, url=f"https://example.test/{n}", published_at=NOW - age)
+            for n, age in enumerate(ages)
+        ]
+        self.assertEqual([len(bucket) for bucket in self.search(jobs).buckets.values()], [1, 2, 2, 1, 0])
+        for age, expected in (("24h", 1), ("3d", 3), ("7d", 5), ("all", 6)):
+            with self.subTest(age=age):
+                self.assertEqual(self.search(jobs, age=age).total, expected)
+
+    def test_missing_and_future_dates_never_appear_as_fresh(self):
+        jobs = [
+            replace(BASE_JOB, published_at=None, updated_at=NOW),
+            replace(BASE_JOB, url="https://example.test/2", published_at=NOW + timedelta(hours=1)),
+        ]
+        self.assertEqual(len(self.search(jobs).buckets["unknown"]), 2)
+        self.assertEqual(self.search(jobs, age="7d").jobs, [])
+
+    def test_filter_combination(self):
+        request = {"keywords": ("python",), "english": "required", "belarus": "yes", "work_mode": "remote"}
+        false_match = replace(BASE_JOB, description="English is not required.", url="https://example.test/2")
+        self.assertEqual(self.search([false_match, BASE_JOB], **request).jobs, [BASE_JOB])
+
+    def test_short_language_names_match_words(self):
+        jobs = [
+            replace(BASE_JOB, title="Golang Developer"),
+            replace(BASE_JOB, title="Developer (Go)", url="https://example.test/2"),
+        ]
+        self.assertEqual([job.title for job in self.search(jobs, keywords=("Go",)).jobs], ["Developer (Go)"])
+
+    def test_optional_english_and_missing_information(self):
+        self.assertEqual(english_status("Work with an international team."), "unknown")
+        self.assertEqual(english_status("Английский B2 будет плюсом."), "not-required")
+        self.assertEqual(english_status("English is not required."), "not-required")
+        self.assertEqual(english_status("Optional certification. Fluent English."), "required")
+
+    def test_location_rules_respect_exclusions(self):
+        self.assertEqual(belarus_status(replace(BASE_JOB, location="", description="A global product.")), "unknown")
+        self.assertEqual(belarus_status(replace(BASE_JOB, description="Worldwide except Belarus.")), "no")
+        self.assertEqual(belarus_status(replace(BASE_JOB, location="EU", description="EU only.")), "no")
+        self.assertEqual(belarus_status(replace(BASE_JOB, location="Минск", description="")), "yes")
+
+    def test_hybrid_takes_precedence_over_a_remote_mention(self):
+        self.assertEqual(detect_work_mode("Hybrid, three days remote"), "hybrid")
+
+    def test_canonical_url_deduplication_preserves_listing_id(self):
+        jobs = [
+            replace(BASE_JOB, url="https://example.test/job?gh_jid=1&utm_source=feed"),
+            replace(BASE_JOB, url="https://EXAMPLE.test/job/?gh_jid=1#apply"),
+            replace(BASE_JOB, url="https://example.test/job?gh_jid=2"),
+            replace(BASE_JOB, url="https://[invalid"),
+            replace(BASE_JOB, url="file:///not-a-vacancy"),
+        ]
+        self.assertEqual(self.search(jobs).total, 2)
+
+    def test_failure_does_not_hide_other_sources(self):
+        result = SearchService([BrokenSource(), FakeSource([BASE_JOB])]).search(SearchRequest(), NOW)
+        self.assertEqual(result.jobs, [BASE_JOB])
+        self.assertEqual(result.sources_succeeded, ("example",))
+        self.assertIn("broken", result.source_errors)
+
+    def test_markdown_sections_links_and_preview(self):
+        job = replace(BASE_JOB, title="[Python] Developer", description="Python " + "extended text " * 70)
+        request = SearchRequest(keywords=("Python",), age="3d", limit=1)
+        result = SearchService([FakeSource([job])]).search(request, NOW)
+        report = render_markdown(request, result)
+        self.assertIn("## Последние 24 часа (1)", report)
+        self.assertIn("## От 24 часов до 3 дней (0)", report)
+        self.assertNotIn("## От 3 до 7 дней", report)
+        self.assertIn("Developer](https://example.test/1)", report)
+        self.assertIn("…", report)
+        self.assertNotIn(job.description.strip(), report)

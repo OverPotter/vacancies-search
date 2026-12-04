@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+
+AGE_WINDOWS = {"24h": 24, "3d": 72, "7d": 168}
+BUCKETS = ("last_24_hours", "last_3_days", "last_7_days", "older", "unknown")
+ENGLISH_OPTIONS = ("any", "required", "not-required", "unknown")
+BELARUS_OPTIONS = ("any", "yes", "no", "unknown")
+WORK_MODES = ("any", "remote", "hybrid", "office", "unknown")
+
+
+@dataclass(frozen=True)
+class Job:
+    source: str
+    title: str
+    company: str
+    url: str
+    description: str = ""
+    location: str = ""
+    work_mode: str = "unknown"
+    employment: str = ""
+    published_at: Optional[datetime] = None
+    tags: tuple[str, ...] = ()
+    updated_at: Optional[datetime] = None
+    publication_day_only: bool = False
+    summary: str = ""
+    work_modes: tuple[str, ...] = ()
+
+    @property
+    def key(self) -> str:
+        try:
+            url = urlsplit(self.url)
+            if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
+                return ""
+        except ValueError:
+            return ""
+        query = urlencode(
+            sorted(
+                (key, value)
+                for key, value in parse_qsl(url.query, keep_blank_values=True)
+                if not key.lower().startswith("utm_")
+            )
+        )
+        return urlunsplit((url.scheme.lower(), url.netloc.lower(), url.path.rstrip("/"), query, ""))
+
+
+@dataclass(frozen=True)
+class SearchRequest:
+    keywords: tuple[str, ...] = ()
+    english: str = "any"
+    belarus: str = "any"
+    work_mode: str = "any"
+    age: str = "all"
+    limit: Optional[int] = None
+
+    def __post_init__(self):
+        options = {
+            "english": ENGLISH_OPTIONS,
+            "belarus": BELARUS_OPTIONS,
+            "work_mode": WORK_MODES,
+            "age": (*AGE_WINDOWS, "all"),
+        }
+        for field, choices in options.items():
+            if getattr(self, field) not in choices:
+                raise ValueError(f"{field}: допустимые значения {', '.join(choices)}")
+        if self.limit is not None and self.limit < 1:
+            raise ValueError("limit должен быть положительным числом")
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    buckets: dict[str, list[Job]]
+    source_errors: dict[str, str]
+    sources_succeeded: tuple[str, ...]
+    fetched_at: datetime
+    total: int
+
+    @property
+    def jobs(self) -> list[Job]:
+        return [job for jobs in self.buckets.values() for job in jobs]

@@ -1,0 +1,75 @@
+from datetime import datetime, timezone
+from io import BytesIO
+from unittest import TestCase
+from unittest.mock import patch
+
+from vacancies_search.domain.models import SearchRequest
+from vacancies_search.infrastructure.ats import GreenhouseSource
+from vacancies_search.infrastructure.catalog import select_sources
+from vacancies_search.infrastructure.feeds import RssSource
+from vacancies_search.infrastructure.job_boards import HimalayasSource, TrudVsemSource
+from vacancies_search.infrastructure.normalization import parse_datetime
+from vacancies_search.infrastructure.telegram import TelegramSource
+
+
+class AdapterTests(TestCase):
+    def test_timestamp_formats(self):
+        expected = datetime(2026, 12, 4, 10, tzinfo=timezone.utc)
+        for value in ("2026-12-04T13:00:00+03:00", "Fri, 04 Dec 2026 10:00:00 GMT",
+                      expected.timestamp(), str(int(expected.timestamp()) * 1000)):
+            with self.subTest(value=value):
+                self.assertEqual(parse_datetime(value), expected)
+        self.assertIsNone(parse_datetime("unknown"))
+        self.assertIsNone(parse_datetime(10**300))
+
+    def test_atom_published_and_updated_have_different_meanings(self):
+        payload = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+          <title>Python Engineer</title><link rel="self" href="/feed"/>
+          <link rel="alternate" href="/jobs/123"/><summary>Python work</summary>
+          <published>2026-12-01T10:00:00Z</published><updated>2026-12-04T12:00:00Z</updated>
+          </entry></feed>"""
+        with patch("vacancies_search.infrastructure.feeds.open_url", return_value=BytesIO(payload)):
+            job, = RssSource("demo", "https://example.test/rss").fetch(SearchRequest())
+        self.assertEqual(job.url, "https://example.test/jobs/123")
+        self.assertLess(job.published_at, job.updated_at)
+
+    def test_himalayas_pub_date_is_update_time(self):
+        payload = {"jobs": [{"title": "Python Engineer", "guid": "https://example.test/job", "pubDate": 1796385600}]}
+        with patch("vacancies_search.infrastructure.job_boards.request_json", return_value=payload):
+            job, = HimalayasSource().fetch(SearchRequest(keywords=("Python",)))
+        self.assertIsNone(job.published_at)
+        self.assertIsNotNone(job.updated_at)
+
+    def test_russian_calendar_date_is_labelled_day_only(self):
+        payload = {"results": {"vacancies": [{"vacancy": {
+            "job-name": "Python-разработчик", "vac_url": "https://example.test/job",
+            "creation-date": "2026-12-04", "date_modify": "2026-12-04T10:00:00+03:00",
+            "requirements": None, "duty": "Поддержка API", "company": {"name": "Example"},
+        }}]}}
+        with patch("vacancies_search.infrastructure.job_boards.request_json", return_value=payload):
+            job, = TrudVsemSource().fetch(SearchRequest(keywords=("Python",)))
+        self.assertEqual(job.company, "Example")
+        self.assertEqual(job.published_at, datetime(2026, 12, 3, 21, tzinfo=timezone.utc))
+        self.assertTrue(job.publication_day_only)
+        self.assertEqual(job.description, "Поддержка API")
+
+    def test_greenhouse_missing_publication_stays_unknown(self):
+        payload = {"jobs": [{"title": "Python Engineer", "absolute_url": "https://example.test/job",
+                             "updated_at": "2026-12-04T12:00:00Z"}]}
+        with patch("vacancies_search.infrastructure.ats.request_json", return_value=payload):
+            job, = GreenhouseSource("example").fetch(SearchRequest())
+        self.assertIsNone(job.published_at)
+        self.assertIsNotNone(job.updated_at)
+
+    def test_source_names_and_board_validation(self):
+        self.assertEqual([source.name for source in select_sources(["habr", "ashby:linear"])], ["habr", "ashby:linear"])
+        with self.assertRaises(ValueError):
+            select_sources(["greenhouse:../other"])
+
+    def test_telegram_public_page_is_normalized(self):
+        payload = '''<div class="tgme_widget_message_wrap"><div class="tgme_widget_message text_not_supported_wrap" data-post="python/123"><div class="tgme_widget_message_text js-message_text"><b>Python Developer</b><br>Формат работы: удалённо<br>Remote Python role</div><span class="tgme_widget_message_meta"><a class="tgme_widget_message_date" href="https://t.me/python/123"><time class="time" datetime="2026-12-04T10:00:00+00:00">10:00</time></a></span></div></div>'''.encode()
+        with patch("vacancies_search.infrastructure.telegram.open_url", return_value=BytesIO(payload)):
+            job, = TelegramSource("https://t.me/python").fetch(SearchRequest(keywords=("Python",)))
+        self.assertEqual(job.source, "telegram:python")
+        self.assertEqual(job.url, "https://t.me/python/123")
+        self.assertEqual(job.published_at, datetime(2026, 12, 4, 10, tzinfo=timezone.utc))

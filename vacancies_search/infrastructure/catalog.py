@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import re
+from typing import Sequence
+from urllib.parse import urlsplit
+
+from vacancies_search.application.search import VacancySource
+from .ats import AshbySource, GreenhouseSource, LeverSource
+from .feeds import RssSource
+from .job_boards import (
+    ArbeitnowSource, HhSource, HimalayasSource, JobicySource,
+    RemoteOkSource, RemotiveSource, TrudVsemSource,
+)
+from .telegram import TelegramSource
+
+
+PUBLIC_SOURCES = {
+    "habr": RssSource("habr", "https://career.habr.com/vacancies/rss", search_field="q"),
+    "trudvsem": TrudVsemSource(),
+    "arbeitnow": ArbeitnowSource(),
+    "jobicy": JobicySource(),
+    "remoteok": RemoteOkSource(),
+    "himalayas": HimalayasSource(),
+    "remotive": RemotiveSource(),
+    "pythonorg": RssSource("pythonorg", "https://www.python.org/jobs/feed/rss/"),
+    "wwr": RssSource("wwr", "https://weworkremotely.com/categories/remote-programming-jobs.rss", remote=True),
+}
+OPTIONAL_SOURCES = {"hh": HhSource()}
+ATS_SOURCES = {"greenhouse": GreenhouseSource, "ashby": AshbySource, "lever": LeverSource}
+DEFAULT_TELEGRAM = ("job_python", "pythonrabota", "workingincrypto", "python_vakansii_jobs")
+DEFAULT_SOURCES = (*PUBLIC_SOURCES, *(f"telegram:{channel}" for channel in DEFAULT_TELEGRAM))
+
+
+def select_sources(names: Sequence[str]) -> list[VacancySource]:
+    catalog = {**PUBLIC_SOURCES, **OPTIONAL_SOURCES}
+    sources = []
+    for name in dict.fromkeys(names or DEFAULT_SOURCES):
+        if name in catalog:
+            sources.append(catalog[name])
+            continue
+        provider, _, board = name.partition(":")
+        if provider == "telegram" and board:
+            sources.append(TelegramSource(board))
+            continue
+        if provider not in ATS_SOURCES or not re.fullmatch(r"[a-zA-Z0-9_-]+", board):
+            raise ValueError(f"неизвестный источник {name!r}. Список доступен через команду sources")
+        sources.append(ATS_SOURCES[provider](board))
+    return list({source.name: source for source in sources}.values())
+
+
+def custom_feeds(urls: Sequence[str]) -> list[VacancySource]:
+    feeds = []
+    for index, url in enumerate(dict.fromkeys(urls), start=1):
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username is not None:
+                raise ValueError
+        except ValueError:
+            raise ValueError("--rss ожидает HTTP(S)-адрес ленты без учётных данных") from None
+        name = f"rss:{parsed.hostname}:{index}"
+        feeds.append(RssSource(name, url))
+    return feeds

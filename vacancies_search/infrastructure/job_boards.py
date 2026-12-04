@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+from datetime import timedelta, timezone
+from typing import Iterable
+from urllib.parse import urlencode
+
+from vacancies_search.domain.models import Job, SearchRequest
+from vacancies_search.domain.policies import detect_work_mode
+from .normalization import clean_text as _text, parse_datetime
+from .http import request_json
+
+
+class RemotiveSource:
+    name = "remotive"
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        params = {"limit": "50"}
+        if request.keywords:
+            params["search"] = " ".join(request.keywords)
+        payload = request_json("https://remotive.com/api/remote-jobs?" + urlencode(params))
+        rows = payload["jobs"]
+        for row in rows:
+            description = _text(row.get("description"))
+            location = _text(row.get("candidate_required_location"))
+            yield Job(
+                source=self.name,
+                title=_text(row.get("title")),
+                company=_text(row.get("company_name")),
+                url=row.get("url") or "",
+                description=description,
+                location=location,
+                work_mode="remote",
+                employment=_text(row.get("job_type")),
+                published_at=parse_datetime(row.get("publication_date")),
+                tags=tuple(_text(tag) for tag in (row.get("tags") or []) if _text(tag)),
+            )
+
+
+class ArbeitnowSource:
+    name = "arbeitnow"
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        payload = request_json("https://www.arbeitnow.com/api/job-board-api")
+        rows = payload["data"]
+        for row in rows:
+            description = _text(row.get("description"))
+            location = _text(row.get("location"))
+            text = " ".join((description, location, _text(row.get("title"))))
+            types = row.get("job_types", [])
+            yield Job(
+                source=self.name,
+                title=_text(row.get("title")),
+                company=_text(row.get("company_name")),
+                url=row.get("url") or "",
+                description=description,
+                location=location,
+                work_mode=detect_work_mode(text, bool(row.get("remote"))),
+                employment=_text(types),
+                published_at=parse_datetime(row.get("created_at")),
+            )
+
+
+class RemoteOkSource:
+    name = "remoteok"
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        url = "https://remoteok.com/api"
+        if request.keywords:
+            url += "?" + urlencode({"tag": request.keywords[0]})
+        payload = request_json(url)
+        if not isinstance(payload, list):
+            raise ValueError("ожидался список вакансий Remote OK")
+        rows = [row for row in payload if row.get("position")]
+        for row in rows:
+            description = _text(row.get("description"))
+            location = _text(row.get("location"))
+            yield Job(
+                source=self.name,
+                title=_text(row.get("position")),
+                company=_text(row.get("company")),
+                url=row.get("url") or "",
+                description=description,
+                location=location,
+                work_mode="remote",
+                published_at=parse_datetime(row.get("date") or row.get("epoch")),
+                tags=tuple(_text(tag) for tag in (row.get("tags") or []) if _text(tag)),
+            )
+
+
+class JobicySource:
+    name = "jobicy"
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        params = {"count": "100"}
+        if request.keywords:
+            params["tag"] = request.keywords[0]
+        payload = request_json("https://jobicy.com/api/jobs?" + urlencode(params))
+        rows = payload["jobs"]
+        for row in rows:
+            description = _text(row.get("jobDescription"))
+            location = _text(row.get("jobGeo"))
+            yield Job(
+                source=self.name,
+                title=_text(row.get("jobTitle")),
+                company=_text(row.get("companyName")),
+                url=row.get("url") or "",
+                description=description,
+                location=location,
+                work_mode="remote",
+                employment=_text(row.get("jobType")),
+                published_at=parse_datetime(row.get("pubDate")),
+                tags=tuple(row.get("jobIndustry") or ()),
+                summary=_text(row.get("jobExcerpt")),
+            )
+
+
+class HimalayasSource:
+    name = "himalayas"
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        params = {}
+        if request.keywords:
+            params["q"] = " ".join(request.keywords)
+        payload = request_json("https://himalayas.app/jobs/api/search?" + urlencode(params))
+        rows = payload["jobs"]
+        for row in rows:
+            description = _text(row.get("description") or row.get("excerpt"))
+            location = _text(row.get("locationRestrictions"))
+            yield Job(
+                source=self.name,
+                title=_text(row.get("title")),
+                company=_text(row.get("companyName")),
+                url=row.get("guid") or row.get("applicationLink") or "",
+                description=description,
+                location=location,
+                work_mode="remote",
+                employment=_text(row.get("employmentType")),
+                updated_at=parse_datetime(row.get("pubDate")),
+                tags=tuple(row.get("categories") or ()),
+                summary=_text(row.get("excerpt")),
+            )
+
+
+class TrudVsemSource:
+    name = "trudvsem"
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        params = {"limit": "50"}
+        if request.keywords:
+            params["text"] = " ".join(request.keywords)
+        payload = request_json("https://opendata.trudvsem.ru/api/v1/vacancies?" + urlencode(params))
+        vacancies = payload["results"]["vacancies"]
+        for item in vacancies:
+            row = item.get("vacancy", item)
+            description = ". ".join(filter(None, (_text(row.get("requirements")), _text(row.get("duty")))))
+            published = row.get("creation-date")
+            yield Job(
+                source=self.name,
+                title=_text(row.get("job-name")),
+                company=_text((row.get("company") or {}).get("name")),
+                url=row.get("vac_url") or "",
+                description=description,
+                location=_text((row.get("region") or {}).get("name")),
+                work_mode=detect_work_mode(description),
+                employment=_text(row.get("schedule")),
+                published_at=parse_datetime(published, timezone(timedelta(hours=3))),
+                updated_at=parse_datetime(row.get("date_modify")),
+                publication_day_only=isinstance(published, str) and len(published) == 10,
+            )
+
+
+class HhSource:
+    name = "hh"
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        params = {"per_page": "100", "text": " ".join(request.keywords)}
+        payload = request_json("https://api.hh.ru/vacancies?" + urlencode(params))
+        rows = payload["items"]
+        for row in rows:
+            snippet = row.get("snippet") or {}
+            description = ". ".join(filter(None, (_text(snippet.get("requirement")), _text(snippet.get("responsibility")))))
+            area = row.get("area") or {}
+            schedule = row.get("schedule") or {}
+            yield Job(
+                source=self.name,
+                title=_text(row.get("name")),
+                company=_text((row.get("employer") or {}).get("name")),
+                url=row.get("alternate_url") or "",
+                description=description,
+                location=_text(area.get("name")),
+                work_mode=detect_work_mode(_text([item.get("name") for item in row.get("work_format") or []]) or _text(schedule.get("name"))),
+                employment=_text((row.get("employment") or {}).get("name")),
+                published_at=parse_datetime(row.get("published_at")),
+            )
+
+

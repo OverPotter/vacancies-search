@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Iterable, Optional, Protocol
+
+from vacancies_search.domain.models import BUCKETS, Job, SearchRequest, SearchResult
+from vacancies_search.domain.policies import age_band, matches_request, publication_age, within_age
+
+
+class VacancySource(Protocol):
+    name: str
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        ...
+
+
+class SearchService:
+    def __init__(self, sources: Iterable[VacancySource]):
+        self._sources = tuple(sources)
+
+    def search(self, request: SearchRequest, now: Optional[datetime] = None) -> SearchResult:
+        current_time = now or datetime.now(timezone.utc)
+
+        def collect(source: VacancySource):
+            fetched = []
+            try:
+                fetched.extend(source.fetch(request))
+            except Exception as error:
+                return fetched, str(error) or type(error).__name__
+            return fetched, None
+
+        jobs = []
+        errors = {}
+        succeeded = []
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for source, (fetched, error) in zip(self._sources, pool.map(collect, self._sources)):
+                if error is not None:
+                    errors[source.name] = error
+                if fetched or error is None:
+                    succeeded.append(source.name)
+                jobs.extend(fetched)
+
+        oldest = datetime.min.replace(tzinfo=timezone.utc)
+        jobs.sort(
+            key=lambda job: job.published_at if publication_age(job, current_time) is not None else oldest,
+            reverse=True,
+        )
+        buckets = {band: [] for band in BUCKETS}
+        seen = set()
+        for job in jobs:
+            key = job.key
+            if not job.title or not key or key in seen:
+                continue
+            if matches_request(job, request) and within_age(job, request.age, current_time):
+                seen.add(key)
+                if request.limit is None or len(seen) <= request.limit:
+                    buckets[age_band(job, current_time)].append(job)
+
+        return SearchResult(buckets, errors, tuple(succeeded), current_time, len(seen))

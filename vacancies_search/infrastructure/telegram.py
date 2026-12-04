@@ -1,0 +1,168 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+from typing import Iterable, Optional
+from urllib.parse import urlsplit
+
+from vacancies_search.domain.models import AGE_WINDOWS, Job, SearchRequest
+from vacancies_search.domain.policies import detect_work_mode, detect_work_modes
+from .http import open_url
+from .normalization import clean_text, parse_datetime
+
+
+MAX_PAGES = 3
+JOB_SIGNALS = re.compile(
+    r"#вакансия\b|(?:^|\n)(?:📑\s*)?вакансия\s|формат(?: работы)?:|"
+    r"чем предстоит заниматься|откликнуться|(?:^|\n)(?:требуется|hiring)\s",
+    re.IGNORECASE,
+)
+NON_VACANCY = re.compile(
+    r"\bpinned\b|\bпромокод\w*\b|\bоткрытый урок\b|\bбесплатный вебинар\b|"
+    r"отобранные удаленные вакансии по ссылке",
+    re.IGNORECASE,
+)
+FORMAT_LINE = re.compile(r"^(?:формат(?: работы)?|локация|гео)\s*:", re.IGNORECASE)
+LOCATION_LINE = re.compile(r"^(?:локация|гео|местоположение|город)\s*:\s*(.+)", re.IGNORECASE)
+COMPANY_LINE = re.compile(r"^компания\s*:\s*(.+)", re.IGNORECASE)
+TAG_LINE = re.compile(r"^(?:\d+\s+)?#")
+TITLE_PREFIX = re.compile(r"^(?:📑\s*)?(?:вакансия\s*[:—-]?|требуется)\s+", re.IGNORECASE)
+
+
+@dataclass
+class _Post:
+    identifier: str
+    parts: list[str] = field(default_factory=list)
+    published_at: Optional[datetime] = None
+
+
+class _PreviewParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.posts: list[_Post] = []
+        self.before = ""
+        self._current: Optional[_Post] = None
+        self._depth = 0
+        self._text_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        classes = (values.get("class") or "").split()
+
+        if tag == "a" and "js-messages_more" in classes:
+            self.before = values.get("data-before") or ""
+
+        if tag == "div":
+            self._depth += 1
+            if "tgme_widget_message" in classes and values.get("data-post"):
+                self._finish()
+                self._current = _Post(values["data-post"])
+            elif self._current and "tgme_widget_message_text" in classes:
+                self._text_depth = self._depth
+
+        if self._current is not None:
+            if tag in {"br", "p", "li"} and self._text_depth:
+                self._current.parts.append("\n")
+            if tag == "time" and "time" in classes:
+                self._current.published_at = parse_datetime(values.get("datetime"))
+
+    def handle_endtag(self, tag):
+        if tag == "div":
+            if self._text_depth == self._depth:
+                self._text_depth = 0
+            self._depth -= 1
+
+    def handle_data(self, data):
+        if self._current and self._text_depth:
+            self._current.parts.append(data)
+
+    def close(self):
+        super().close()
+        self._finish()
+
+    def _finish(self):
+        if self._current is not None:
+            self.posts.append(self._current)
+        self._current = None
+        self._text_depth = 0
+
+
+class TelegramSource:
+    def __init__(self, channel: str):
+        value = channel.strip()
+        if value.startswith("https://"):
+            url = urlsplit(value)
+            if url.netloc != "t.me" or url.query or url.fragment:
+                raise ValueError(f"ожидалась ссылка https://t.me/CHANNEL: {channel!r}")
+            value = url.path.removeprefix("/s/").strip("/")
+        value = value.removeprefix("@").lower()
+        if not re.fullmatch(r"[a-z0-9_]{3,32}", value):
+            raise ValueError(f"некорректный публичный Telegram-канал: {channel!r}")
+        self.channel = value
+        self.name = f"telegram:{value}"
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        url = f"https://t.me/s/{self.channel}"
+        before = ""
+        seen = set()
+        now = datetime.now(timezone.utc)
+        oldest = now - timedelta(hours=AGE_WINDOWS.get(request.age, 168))
+        for _ in range(MAX_PAGES):
+            with open_url(url + (f"?before={before}" if before else "")) as response:
+                parser = _PreviewParser()
+                parser.feed(response.read().decode("utf-8", "replace"))
+                parser.close()
+
+            if not parser.posts and not before:
+                raise ValueError("публичная страница не содержит сообщений")
+            for post in parser.posts:
+                channel, _, number = post.identifier.partition("/")
+                if channel.lower() != self.channel or not number.isdecimal() or number in seen:
+                    continue
+                seen.add(number)
+                if job := self._job(post, number):
+                    yield job
+            if not parser.before.isdecimal() or parser.before == before:
+                return
+            if request.age != "all" and any(post.published_at and post.published_at <= oldest for post in parser.posts):
+                return
+            before = parser.before
+
+    def _job(self, post: _Post, number: str) -> Optional[Job]:
+        lines = [text for raw in "".join(post.parts).splitlines() if (text := clean_text(raw))]
+        text = "\n".join(lines)
+        if not lines or not JOB_SIGNALS.search(text) or NON_VACANCY.search(text):
+            return None
+
+        content = [line for line in lines if not TAG_LINE.match(line)]
+        if not content:
+            return None
+        company = ""
+        title = content[0]
+        if self.channel == "job_python" and TAG_LINE.match(lines[0]) and len(content) >= 2:
+            company, title = content[:2]
+        if match := next((match for line in lines if (match := COMPANY_LINE.match(line))), None):
+            company = match[1]
+        title = TITLE_PREFIX.sub("", title)
+        location = next((match[1] for line in lines if (match := LOCATION_LINE.match(line))), "")
+        if self.channel == "python_vakansii_jobs" and len(content) > 1:
+            location = content[1]
+
+        format_lines = [line for line in lines if FORMAT_LINE.match(line)]
+        details = " ".join((title, location, *format_lines))
+        modes = detect_work_modes(details)
+        headline = next((line.lstrip("💎 ▫️").strip() for line in content if line.startswith("💎")), "")
+        return Job(
+            source=self.name,
+            title=title[:180],
+            company=company,
+            url=f"https://t.me/{self.channel}/{number}",
+            description=text,
+            location=location,
+            work_mode=modes[0] if modes else detect_work_mode(text),
+            work_modes=modes,
+            published_at=post.published_at,
+            summary=headline,
+        )

@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-Добавлен локальный Python-скрипт для поиска IT-вакансий по открытым JSON/RSS-источникам без аккаунтов, ключей API и ИИ. Есть фильтры по ключевым словам, английскому, работе из Беларуси и формату работы.
+Добавлен локальный Python-проект для поиска IT-вакансий по открытым JSON/RSS/ATS/Telegram-источникам без аккаунтов, ключей API и ИИ. Есть фильтры по ключевым словам, английскому, работе из Беларуси, формату работы и актуальности.
 
 ## Task
 
@@ -10,9 +10,13 @@
 
 ## What was done
 
-- Добавлены `vacancies_search.py` и `test_vacancies_search.py`.
-- Подключены Remotive, Arbeitnow, Greenhouse и произвольный RSS.
-- Добавлены форматы вывода table, JSON и CSV.
+- Код разложен по `vacancies_search/domain`, `application`, `infrastructure`, `reporting` и `presentation`.
+- Подключены Remotive, Arbeitnow, Remote OK, Jobicy, Himalayas, «Работа России», Habr Career RSS, Python.org RSS, We Work Remotely RSS, Greenhouse, Ashby, Lever и HH.ru как опциональный адаптер.
+- Добавлены четыре переданных Telegram-канала через публичный `t.me/s/...` preview.
+- Добавлены категории актуальности 24 часа, 1–3 дня, 3–7 дней, старше 7 дней и неизвестная дата.
+- Добавлены Markdown, JSON, CSV и табличный вывод.
+- Добавлены CLI, локальный HTTP API, `GLOSSARY.md`, ADR и тесты.
+- Сохранён пример реального отчёта `reports/python-vacancies.md`.
 - Добавлены `.gitignore` и README с архитектурой, ограничениями источников и примерами запуска.
 - Вход в аккаунт Origin был остановлен после уточнения, что скрипт должен оставаться локальным.
 - Удалённый Work-репозиторий не создавался. Текущий проект сохранён локально в Git.
@@ -25,10 +29,13 @@
 
 ## Verification
 
-- `python3 -m unittest -v` — 2 теста пройдены.
-- `python3 vacancies_search.py --keyword Python --english required --belarus any --work-mode remote --format json` — получил реальные результаты Remotive и Arbeitnow.
-- `python3 vacancies_search.py --help` — CLI справка выводится.
-- RSS We Work Remotely отвечает HTTP 200 и может быть передан через `--rss`.
+- `python3 -m unittest discover -s tests -v` — 21 тест пройден.
+- `python3 -m py_compile $(find vacancies_search -name '*.py') vacancies_search.py` — ошибок синтаксиса нет.
+- `python3 -m pip wheel . --no-deps --wheel-dir /tmp/vacancies-wheel-setup` — пакет собирается.
+- `python3 -m venv /tmp/vacancies-search-venv && ... pip install .` — установка и команда `vacancies-search sources` проверены.
+- `python3 vacancies_search.py search --keyword Python --age all ...` — собран реальный Markdown-отчёт `reports/python-vacancies.md` с 400 вакансиями и категориями.
+- Отдельный Python-запрос с четырьмя Telegram-каналами дал 27 вакансий за 7 дней.
+- Локальный API проверен через `/health`, `/search` и `/report.md`.
 
 ## Not done / risks
 
