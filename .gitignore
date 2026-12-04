@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+uv.lock
+*.db
+*.sqlite3
+.DS_Store
+.idea/
+.vscode/
+dist/
+build/
+*.egg-info/
+
