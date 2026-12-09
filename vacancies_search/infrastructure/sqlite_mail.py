@@ -111,7 +111,7 @@ class SqliteMail:
     def list(self) -> list[dict]:
         with closing(self._connect()) as db:
             rows = db.execute("""
-                SELECT id, title, recipient, subject, send_at, status, updated_at, error
+                SELECT id, url, title, recipient, subject, send_at, status, updated_at, error
                 FROM outgoing_mail WHERE channel = ? ORDER BY updated_at DESC
             """, (self.channel,)).fetchall()
         return [dict(row) for row in rows]

@@ -7,6 +7,7 @@ type Status = 'queued' | 'sending' | 'sent' | 'failed' | 'uncertain' | 'cancelle
 type DeliveryChannel = 'mail' | 'telegram'
 interface Message {
   id: string
+  url: string
   title: string
   recipient: string
   subject: string
@@ -479,8 +480,12 @@ async function cancel(id: string, target: DeliveryChannel) {
           <h3>{{ item.subject }}</h3>
           <p>{{ item.channel === 'telegram' ? 'Telegram' : 'Почта' }} · {{ item.recipient }} · {{ labels[item.status] }} · <time :datetime="item.send_at">{{ formatDate(item.send_at, true) }}</time></p>
           <p v-if="item.error" class="application-error">{{ item.error }}</p>
-          <button v-if="item.status === 'queued'" type="button" class="text-button" :disabled="working"
-            @click="cancel(item.id, item.channel)">Отменить отправку</button>
+          <div v-if="item.url || item.status === 'queued'" class="mail-actions">
+            <a v-if="item.url" :href="item.url" target="_blank" rel="noopener noreferrer"
+              :aria-label="'Открыть вакансию «' + item.title + '»'">Открыть вакансию ↗</a>
+            <button v-if="item.status === 'queued'" type="button" class="text-button" :disabled="working"
+              @click="cancel(item.id, item.channel)">Отменить отправку</button>
+          </div>
         </li>
       </ul>
     </details>

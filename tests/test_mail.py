@@ -163,7 +163,9 @@ class MailTests(TestCase):
             created = client.post("/api/mail", json=body)
             self.assertEqual(created.status_code, 201)
             self.assertEqual(client.post("/api/mail", json=body).status_code, 409)
-            self.assertEqual(client.get("/api/mail").json()["items"][0]["status"], "queued")
+            queued = client.get("/api/mail").json()["items"][0]
+            self.assertEqual(queued["status"], "queued")
+            self.assertEqual(queued["url"], JOB.url)
             self.assertEqual(client.delete("/api/mail/" + created.json()["id"]).status_code, 204)
             self.assertEqual(client.get("/api/mail").json()["items"][0]["status"], "cancelled")
 

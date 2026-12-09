@@ -93,7 +93,8 @@ class TelegramApplicationsTests(TestCase):
             self.assertEqual(client.post(confirm).json(), {"queued": 3, "skipped": 0})
             self.assertEqual(client.post(confirm).status_code, 409)
             self.assertFalse(self.email.list())
-            self.assertEqual(len(client.get("/api/telegram").json()["items"]), 3)
+            items = client.get("/api/telegram").json()["items"]
+            self.assertCountEqual([item["url"] for item in items], [one.url, two.url, reported.url])
             payload = dict(url="https://t.me/job_python/77", title="Another vacancy",
                            recipient="https://t.me/HiRiNg_NaMe", subject="Subject", body="Text")
             self.assertEqual(client.post("/api/telegram", json=payload).status_code, 409)
@@ -137,6 +138,9 @@ class TelegramApplicationsTests(TestCase):
             self.assertEqual(attachment.read(), PDF)
             self.assertEqual(client.send_file.call_args.kwargs["caption"], "Текст отклика")
             self.assertEqual(self.journal.list()[0].channel, "telegram")
+            sent = self.telegram.list()[0]
+            self.assertEqual(sent["status"], "sent")
+            self.assertEqual(sent["url"], JOB.url)
 
             self.telegram.enqueue(COLLEAGUE, "@other_recruiter", "Subject", "Body", self.now)
             client.get_entity.return_value = types.User(id=124)
