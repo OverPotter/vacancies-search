@@ -1,6 +1,6 @@
 # vacancies-search
 
-Локальный поиск IT-вакансий без ИИ, аккаунтов и ключей API. Один запуск собирает объявления из открытых источников и сохраняет Markdown с заголовками, короткими выдержками и прямыми ссылками.
+Локальный поиск IT-вакансий без ИИ. Источники по умолчанию работают без аккаунтов и ключей API. Один запуск собирает объявления и сохраняет Markdown с заголовками, короткими выдержками и прямыми ссылками.
 
 ## Быстрый запуск
 
@@ -32,7 +32,24 @@ python3 vacancies_search.py search --keyword Python \
   --source greenhouse:gitlab --source ashby:linear --source lever:spotify
 ```
 
-Повторяемый `--source` выбирает источники. `--telegram https://t.me/CHANNEL` и `--rss URL` добавляют канал или ленту. Telegram выдаёт до трёх страниц публичного предпросмотра на канал. Jobicy ограничивает выдачу по времени, Remotive предупреждает о задержке 24 часа, а Himalayas отдаёт время обновления. В ленте Python.org дата публикации может отсутствовать. HH.ru можно явно попробовать через `--source hh`. В этом окружении запрос вернул HTTP 403. В исследовании собраны способы доступа, проверенные поля дат и ограничения HH.ru, rabota.by, LinkedIn и других площадок. [Исследование источников](.claude/reports/2026-12-04-vacancy-sources.md)
+Повторяемый `--source` выбирает источники. `--telegram https://t.me/CHANNEL` и `--rss URL` добавляют канал или ленту. Telegram выдаёт до трёх страниц публичного предпросмотра на канал. Jobicy ограничивает выдачу по времени, Remotive предупреждает о задержке 24 часа, а Himalayas отдаёт время обновления. В ленте Python.org дата публикации может отсутствовать. [Исследование источников](.claude/reports/2026-12-04-vacancy-sources.md)
+
+### HH.ru
+
+Источник подключается через `--source hh`. Если HH.ru возвращает HTTP 403 на анонимный запрос, зарегистрируйте приложение в кабинете разработчика и получите OAuth `access_token` приложения через `client_credentials`. [Кабинет разработчика](https://dev.hh.ru/admin) · [Документация авторизации](https://api.hh.ru/openapi/redoc#tag/Avtorizaciya-prilozheniya/operation/authorize)
+
+В той же вкладке терминала введите токен и укажите контактную почту для заголовка `HH-User-Agent`. Замените `you@example.com` своей почтой.
+
+```bash
+printf 'OAuth-токен HH.ru: '
+read -rs HH_ACCESS_TOKEN
+printf '\n'
+export HH_ACCESS_TOKEN
+export HH_USER_AGENT='vacancies-search/0.2 (you@example.com)'
+python3 vacancies_search.py search --source hh --keyword Python --limit 5
+```
+
+Для локального API запустите сервер из той же вкладки и передайте `source=hh` в запросе.
 
 ## Локальный API
 
