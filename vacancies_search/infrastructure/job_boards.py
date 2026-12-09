@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from datetime import timedelta, timezone
+from os import getenv
 from typing import Iterable
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 
 from vacancies_search.domain.models import Job, SearchRequest
 from vacancies_search.domain.policies import detect_work_mode
 from .normalization import clean_text as _text, parse_datetime
-from .http import request_json
+from .http import USER_AGENT, request_json
 
 
 class RemotiveSource:
@@ -177,7 +179,21 @@ class HhSource:
 
     def fetch(self, request: SearchRequest) -> Iterable[Job]:
         params = {"per_page": "100", "text": " ".join(request.keywords)}
-        payload = request_json("https://api.hh.ru/vacancies?" + urlencode(params))
+        token = getenv("HH_ACCESS_TOKEN", "").strip()
+        headers = {"HH-User-Agent": getenv("HH_USER_AGENT", "").strip() or USER_AGENT}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            payload = request_json("https://api.hh.ru/vacancies?" + urlencode(params), headers=headers)
+        except HTTPError as error:
+            if error.code not in (401, 403):
+                raise
+            error.close()
+            hint = (
+                "Проверьте HH_ACCESS_TOKEN и доступ приложения к поиску вакансий."
+                if token else "Укажите OAuth-токен приложения в HH_ACCESS_TOKEN."
+            )
+            raise RuntimeError(f"HH.ru отклонил запрос (HTTP {error.code}). {hint}") from error
         rows = payload["items"]
         for row in rows:
             snippet = row.get("snippet") or {}

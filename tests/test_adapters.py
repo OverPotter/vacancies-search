@@ -1,13 +1,15 @@
 from datetime import datetime, timezone
 from io import BytesIO
+from os import environ
 from unittest import TestCase
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from vacancies_search.domain.models import SearchRequest
 from vacancies_search.infrastructure.ats import GreenhouseSource
 from vacancies_search.infrastructure.catalog import select_sources
 from vacancies_search.infrastructure.feeds import RssSource
-from vacancies_search.infrastructure.job_boards import HimalayasSource, TrudVsemSource
+from vacancies_search.infrastructure.job_boards import HhSource, HimalayasSource, TrudVsemSource
 from vacancies_search.infrastructure.normalization import parse_datetime
 from vacancies_search.infrastructure.telegram import TelegramSource
 
@@ -39,6 +41,27 @@ class AdapterTests(TestCase):
             job, = HimalayasSource().fetch(SearchRequest(keywords=("Python",)))
         self.assertIsNone(job.published_at)
         self.assertIsNotNone(job.updated_at)
+
+    def test_hh_passes_app_token_in_header_and_reads_vacancies(self):
+        agent = "vacancies-search/0.2 (developer@example.com)"
+        payload = b'{"items":[{"name":"Python Developer","alternate_url":"https://hh.ru/vacancy/123"}]}'
+        with patch.dict(environ, {"HH_ACCESS_TOKEN": "test-token", "HH_USER_AGENT": agent}):
+            with patch("vacancies_search.infrastructure.http.urllib.request.urlopen", return_value=BytesIO(payload)) as open_request:
+                job, = HhSource().fetch(SearchRequest(keywords=("Python",)))
+        http_request = open_request.call_args.args[0]
+        self.assertEqual(http_request.get_header("Authorization"), "Bearer test-token")
+        self.assertEqual(http_request.unredirected_hdrs["Authorization"], "Bearer test-token")
+        self.assertEqual(http_request.get_header("Hh-user-agent"), agent)
+        self.assertNotIn("test-token", http_request.full_url)
+        self.assertEqual(job.url, "https://hh.ru/vacancy/123")
+
+    def test_hh_explains_forbidden_response_without_token(self):
+        error = HTTPError("https://api.hh.ru/vacancies", 403, "Forbidden", {}, BytesIO(b"{}"))
+        with patch.dict(environ, {"HH_ACCESS_TOKEN": ""}):
+            with patch("vacancies_search.infrastructure.http.urllib.request.urlopen", side_effect=error) as open_request:
+                with self.assertRaisesRegex(RuntimeError, r"HTTP 403.*Укажите OAuth-токен приложения в HH_ACCESS_TOKEN"):
+                    list(HhSource().fetch(SearchRequest(keywords=("Python",))))
+        self.assertIsNone(open_request.call_args.args[0].get_header("Authorization"))
 
     def test_russian_calendar_date_is_labelled_day_only(self):
         payload = {"results": {"vacancies": [{"vacancy": {
