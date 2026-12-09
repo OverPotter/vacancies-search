@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Iterable
@@ -43,11 +44,19 @@ class RssSource:
             company = clean_text(fields.get("author") or fields.get("creator"))
             if self.name == "wwr" and ": " in title:
                 company, title = title.split(": ", 1)
-            if self.name == "habr" and title.startswith("Требуется «"):
-                title = title[len("Требуется «"):].replace("»", "", 1)
             location = clean_text(fields.get("region") or fields.get("location"))
-            description = clean_text(fields.get("description") or fields.get("summary") or fields.get("content"))
+            description = clean_text(
+                fields.get("description") or fields.get("summary") or fields.get("content"), keep_mailto=True,
+            )
+            if self.name == "habr" and title.startswith("Требуется «"):
+                name, separator, place = title[len("Требуется «"):].rpartition("»")
+                if separator:
+                    title = name.strip()
+                    if not location:
+                        listed_place = re.search(r"»\.\s+([^.!?]+\([^)]+\))\.", description)
+                        location = listed_place[1] if listed_place else place.strip(" ()")
             mode = detect_work_mode(f"{title} {location}", self.remote)
+            tags = tuple(re.findall(r"#([\w+./-]+)", description)) if self.name == "habr" else ()
             yield Job(
                 source=self.name,
                 title=title,
@@ -58,6 +67,7 @@ class RssSource:
                 work_mode=detect_work_mode(description) if mode == "unknown" else mode,
                 published_at=parse_datetime(fields.get("pubdate") or fields.get("published") or fields.get("date")),
                 updated_at=parse_datetime(fields.get("updated")),
+                tags=tuple(tag.rstrip(".") for tag in tags),
             )
 
 

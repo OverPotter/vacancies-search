@@ -68,6 +68,17 @@ class SearchTests(unittest.TestCase):
         false_match = replace(BASE_JOB, description="English is not required.", url="https://example.test/2")
         self.assertEqual(self.search([false_match, BASE_JOB], **request).jobs, [BASE_JOB])
 
+    def test_location_is_optional_and_generic(self):
+        europe = replace(BASE_JOB, url="https://example.test/europe", location="Europe")
+        missing = replace(BASE_JOB, url="https://example.test/missing", location="")
+        self.assertEqual(self.search([europe, missing]).total, 2)
+        self.assertEqual(self.search([europe, missing], location_terms=("Europe",)).jobs, [europe])
+        self.assertEqual(self.search([europe, missing], location_status="unknown").jobs, [missing])
+
+    def test_remote_location_does_not_count_as_geography(self):
+        remote_label = replace(BASE_JOB, url="https://example.test/remote", location="Remote")
+        self.assertEqual(self.search([remote_label], location_status="unknown").jobs, [remote_label])
+
     def test_short_language_names_match_words(self):
         jobs = [
             replace(BASE_JOB, title="Golang Developer"),

@@ -3,14 +3,31 @@ from email.utils import parsedate_to_datetime
 from html import unescape
 import re
 from typing import Optional
+from urllib.parse import unquote
 
 
-def clean_text(value: object) -> str:
+_MAIL_LINK = re.compile(r"""<a\b[^>]*\bhref\s*=\s*(["'])(mailto:[^"']+)\1[^>]*>(.*?)</a\s*>""", re.I | re.S)
+
+
+def mailto_address(href: str) -> str:
+    return unquote(href[7:].partition("?")[0]) if href.lower().startswith("mailto:") else ""
+
+
+def _preserve_address(match: re.Match) -> str:
+    address = mailto_address(match[2])
+    label = match[3]
+    return label if address.casefold() in label.casefold() else f"{label} ({address})"
+
+
+def clean_text(value: object, *, keep_mailto: bool = False) -> str:
     if isinstance(value, (tuple, list)):
-        return ", ".join(clean_text(part) for part in value if part)
+        return ", ".join(clean_text(part, keep_mailto=keep_mailto) for part in value if part)
     if value is None:
         return ""
-    text = re.sub(r"<[^>]+>", " ", unescape(str(value)))
+    text = unescape(str(value))
+    if keep_mailto:
+        text = _MAIL_LINK.sub(_preserve_address, text)
+    text = re.sub(r"<[^>]+>", " ", text)
     return " ".join(text.split())
 
 

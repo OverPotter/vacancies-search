@@ -10,6 +10,7 @@ AGE_WINDOWS = {"24h": 24, "3d": 72, "7d": 168}
 BUCKETS = ("last_24_hours", "last_3_days", "last_7_days", "older", "unknown")
 ENGLISH_OPTIONS = ("any", "required", "not-required", "unknown")
 BELARUS_OPTIONS = ("any", "yes", "no", "unknown")
+LOCATION_STATUS = ("any", "known", "unknown")
 WORK_MODES = ("any", "remote", "hybrid", "office", "unknown")
 
 
@@ -29,6 +30,8 @@ class Job:
     publication_day_only: bool = False
     summary: str = ""
     work_modes: tuple[str, ...] = ()
+    application_email: str = ""
+    apply_url: str = ""
 
     @property
     def key(self) -> str:
@@ -56,13 +59,21 @@ class SearchRequest:
     work_mode: str = "any"
     age: str = "all"
     limit: Optional[int] = None
+    location_terms: tuple[str, ...] = ()
+    location_status: str = "any"
+    company: str = ""
+    tags: tuple[str, ...] = ()
+    source_filter: str = ""
 
     def __post_init__(self):
+        terms = tuple(dict.fromkeys(" ".join(term.split()) for term in self.location_terms if term.strip()))
+        object.__setattr__(self, "location_terms", terms)
         options = {
             "english": ENGLISH_OPTIONS,
             "belarus": BELARUS_OPTIONS,
             "work_mode": WORK_MODES,
             "age": (*AGE_WINDOWS, "all"),
+            "location_status": LOCATION_STATUS,
         }
         for field, choices in options.items():
             if getattr(self, field) not in choices:
