@@ -7,10 +7,11 @@ from html.parser import HTMLParser
 from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
+from vacancies_search.domain.apply import https_url
 from vacancies_search.domain.models import AGE_WINDOWS, Job, SearchRequest
 from vacancies_search.domain.policies import detect_work_mode, detect_work_modes
 from .http import open_url
-from .normalization import clean_text, parse_datetime
+from .normalization import clean_text, mailto_address, parse_datetime
 
 
 MAX_PAGES = 3
@@ -29,6 +30,7 @@ LOCATION_LINE = re.compile(r"^(?:локация|гео|местоположен�
 COMPANY_LINE = re.compile(r"^компания\s*:\s*(.+)", re.IGNORECASE)
 TAG_LINE = re.compile(r"^(?:\d+\s+)?#")
 TITLE_PREFIX = re.compile(r"^(?:📑\s*)?(?:вакансия\s*[:—-]?|требуется)\s+", re.IGNORECASE)
+APPLY_LINK = re.compile(r"^откликнуться\s+(?:тут|здесь|по ссылке)[.!]?$", re.IGNORECASE)
 
 
 @dataclass
@@ -36,6 +38,7 @@ class _Post:
     identifier: str
     parts: list[str] = field(default_factory=list)
     published_at: Optional[datetime] = None
+    apply_links: set[str] = field(default_factory=set)
 
 
 class _PreviewParser(HTMLParser):
@@ -46,6 +49,9 @@ class _PreviewParser(HTMLParser):
         self._current: Optional[_Post] = None
         self._depth = 0
         self._text_depth = 0
+        self._contact_link = ""
+        self._link_href = ""
+        self._link_start = 0
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
@@ -63,12 +69,29 @@ class _PreviewParser(HTMLParser):
                 self._text_depth = self._depth
 
         if self._current is not None:
+            href = values.get("href") or ""
+            if tag == "a" and self._text_depth:
+                self._link_href = href
+                self._contact_link = mailto_address(href)
+                if re.fullmatch(r"https://t\.me/[a-zA-Z][a-zA-Z0-9_]{4,31}", href):
+                    self._contact_link = href
+                self._link_start = len(self._current.parts)
             if tag in {"br", "p", "li"} and self._text_depth:
                 self._current.parts.append("\n")
             if tag == "time" and "time" in classes:
                 self._current.published_at = parse_datetime(values.get("datetime"))
 
     def handle_endtag(self, tag):
+        if tag == "a" and self._current and self._link_href:
+            label = "".join(self._current.parts[self._link_start:])
+            prefix = "".join(self._current.parts[:self._link_start]).rsplit("\n", 1)[-1]
+            if APPLY_LINK.fullmatch(clean_text(label)) or APPLY_LINK.fullmatch(clean_text(prefix + label)):
+                if target := https_url(self._link_href):
+                    self._current.apply_links.add(target)
+            if self._contact_link and self._contact_link.casefold() not in label.casefold():
+                self._current.parts.append(f" ({self._contact_link})")
+            self._contact_link = ""
+            self._link_href = ""
         if tag == "div":
             if self._text_depth == self._depth:
                 self._text_depth = 0
@@ -87,6 +110,8 @@ class _PreviewParser(HTMLParser):
             self.posts.append(self._current)
         self._current = None
         self._text_depth = 0
+        self._contact_link = ""
+        self._link_href = ""
 
 
 class TelegramSource:
@@ -143,14 +168,21 @@ class TelegramSource:
         title = content[0]
         if self.channel == "job_python" and TAG_LINE.match(lines[0]) and len(content) >= 2:
             company, title = content[:2]
+        if self.channel == "jobs404" and " в " in title:
+            title, _, company = title.rpartition(" в ")
         if match := next((match for line in lines if (match := COMPANY_LINE.match(line))), None):
             company = match[1]
         title = TITLE_PREFIX.sub("", title)
         location = next((match[1] for line in lines if (match := LOCATION_LINE.match(line))), "")
-        if self.channel == "python_vakansii_jobs" and len(content) > 1:
-            location = content[1]
-
         format_lines = [line for line in lines if FORMAT_LINE.match(line)]
+        if not location and format_lines:
+            location = format_lines[0].partition(":")[2].strip()
+        if not location and len(content) > 1:
+            conditions = content[1]
+            if self.channel == "python_vakansii_jobs":
+                location = conditions
+            elif self.channel in {"pythonrabota", "jobs404"} and detect_work_modes(conditions.split(",", 1)[0]):
+                location = conditions.split(". ", 1)[0]
         details = " ".join((title, location, *format_lines))
         modes = detect_work_modes(details)
         headline = next((line.lstrip("💎 ▫️").strip() for line in content if line.startswith("💎")), "")
@@ -165,4 +197,6 @@ class TelegramSource:
             work_modes=modes,
             published_at=post.published_at,
             summary=headline,
+            apply_url=next(iter(post.apply_links)) if len(post.apply_links) == 1 else "",
+            tags=tuple(dict.fromkeys(re.findall(r"(?<!\w)#([\w+]+)", text))),
         )

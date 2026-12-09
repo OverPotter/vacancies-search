@@ -49,6 +49,50 @@ def belarus_status(job: Job) -> str:
     return "unknown"
 
 
+NON_GEOGRAPHIC_LOCATION = re.compile(
+    r"(?:(?:формат(?: работы)?|workplace)\s*:\s*)?(?:"
+    r"(?:remote(?:ly)?|hybrid|on[ -]?site|office|work from home|(?:можно\s+)?удал[её]н\w*|гибрид\w*|офис)"
+    r"(?:\s*(?:или|or|/)\s*(?:удал[её]н\w*|гибрид\w*|офис|remote|hybrid|office))*|"
+    r"unknown|not (?:specified|stated)|n/a|не указан[ао]?|"
+    r"(?:полная|частичная) занятость|full[ -]time|part[ -]time|контракт)",
+    re.IGNORECASE,
+)
+
+
+def geographic_location(job: Job) -> str:
+    parts = re.split(r"[,;·|()]+|\s+/\s+", job.location)
+    locations = [" ".join(part.split()).strip(" -–—") for part in parts]
+    return ", ".join(
+        part for part in locations
+        if part and not NON_GEOGRAPHIC_LOCATION.fullmatch(part)
+        and not re.match(r"^(?:(?:от|до)\s+)?[\d$€₽£]", part, re.IGNORECASE)
+    )
+
+
+def matches_location(job: Job, request: SearchRequest) -> bool:
+    if not request.location_terms and request.location_status == "any":
+        return True
+    location = geographic_location(job).casefold()
+    if request.location_status == "known" and not location:
+        return False
+    if request.location_status == "unknown" and location:
+        return False
+    if not request.location_terms:
+        return True
+    terms = [term.casefold() for term in request.location_terms]
+    if not location:
+        return "unknown" in terms
+    for term in terms:
+        if term == "unknown":
+            continue
+        if term == "worldwide":
+            if re.search(WORLDWIDE, location) and not re.search(EXCLUSION, location):
+                return True
+        elif re.search(rf"(?<!\w){re.escape(term)}(?!\w)", location):
+            return True
+    return False
+
+
 WORK_PATTERNS = {
     "hybrid": r"\b(?:hybrid|гибрид\w*)\b",
     "remote": r"\b(?:remote(?:ly)?|work from home|удал[её]н\w*|дистанцион\w*)\b",
@@ -67,14 +111,24 @@ def detect_work_mode(text: str, explicit_remote: bool = False) -> str:
 
 
 def matches_request(job: Job, request: SearchRequest) -> bool:
+    if request.source_filter and job.source != request.source_filter:
+        return False
     text = " ".join((job.title, job.description, " ".join(job.tags))).casefold()
     for keyword in request.keywords:
         term = re.escape(keyword.strip().casefold())
         if term and not re.search(rf"(?<!\w){term}(?!\w)", text):
             return False
+    if request.company.strip().casefold() not in job.company.casefold():
+        return False
+    if request.tags:
+        tags = {tag.strip().casefold() for tag in job.tags}
+        if not any(tag.strip().casefold() in tags for tag in request.tags):
+            return False
     if request.english != "any" and english_status(job.description) != request.english:
         return False
     if request.belarus != "any" and belarus_status(job) != request.belarus:
+        return False
+    if not matches_location(job, request):
         return False
     return request.work_mode == "any" or request.work_mode in (job.work_modes or (job.work_mode,))
 

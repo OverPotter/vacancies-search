@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from vacancies_search.application.search import VacancySource
 from .ats import AshbySource, GreenhouseSource, LeverSource
 from .feeds import RssSource
+from .python_org import PythonOrgSource
 from .job_boards import (
     ArbeitnowSource, HhSource, HimalayasSource, JobicySource,
     RemoteOkSource, RemotiveSource, TrudVsemSource,
@@ -16,27 +17,26 @@ from .telegram import TelegramSource
 
 PUBLIC_SOURCES = {
     "habr": RssSource("habr", "https://career.habr.com/vacancies/rss", search_field="q"),
+    "hh": HhSource(),
     "trudvsem": TrudVsemSource(),
     "arbeitnow": ArbeitnowSource(),
     "jobicy": JobicySource(),
     "remoteok": RemoteOkSource(),
     "himalayas": HimalayasSource(),
     "remotive": RemotiveSource(),
-    "pythonorg": RssSource("pythonorg", "https://www.python.org/jobs/feed/rss/"),
+    "pythonorg": PythonOrgSource("pythonorg", "https://www.python.org/jobs/feed/rss/"),
     "wwr": RssSource("wwr", "https://weworkremotely.com/categories/remote-programming-jobs.rss", remote=True),
 }
-OPTIONAL_SOURCES = {"hh": HhSource()}
 ATS_SOURCES = {"greenhouse": GreenhouseSource, "ashby": AshbySource, "lever": LeverSource}
-DEFAULT_TELEGRAM = ("job_python", "pythonrabota", "workingincrypto", "python_vakansii_jobs")
+DEFAULT_TELEGRAM = ("job_python", "pythonrabota", "workingincrypto", "python_vakansii_jobs", "jobs404")
 DEFAULT_SOURCES = (*PUBLIC_SOURCES, *(f"telegram:{channel}" for channel in DEFAULT_TELEGRAM))
 
 
 def select_sources(names: Sequence[str]) -> list[VacancySource]:
-    catalog = {**PUBLIC_SOURCES, **OPTIONAL_SOURCES}
     sources = []
     for name in dict.fromkeys(names or DEFAULT_SOURCES):
-        if name in catalog:
-            sources.append(catalog[name])
+        if name in PUBLIC_SOURCES:
+            sources.append(PUBLIC_SOURCES[name])
             continue
         provider, _, board = name.partition(":")
         if provider == "telegram" and board:

@@ -5,7 +5,7 @@ import re
 from urllib.parse import quote
 
 from vacancies_search.domain.models import Job, SearchRequest, SearchResult
-from vacancies_search.domain.policies import belarus_status, english_status, publication_age
+from vacancies_search.domain.policies import belarus_status, english_status, geographic_location, publication_age
 
 
 BUCKET_TITLES = {
@@ -34,7 +34,7 @@ def _date(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def _short_description(job: Job, keywords: tuple[str, ...]) -> str:
+def short_description(job: Job, keywords: tuple[str, ...]) -> str:
     text = " ".join((job.summary or job.description).split())
     if not job.summary and keywords:
         sentences = re.split(r"(?<=[.!?])\s+", text)
@@ -62,8 +62,7 @@ def _job_block(job: Job, request: SearchRequest, now: datetime) -> list[str]:
             details.append(_date(job.published_at))
     elif job.updated_at:
         details.append(f"обновлено {_date(job.updated_at)}")
-    if job.location:
-        details.append(_md(job.location))
+    details.append(_md(geographic_location(job)) or "география не указана")
     details.append(" / ".join(FORMATS.get(mode, FORMATS["unknown"]) for mode in (job.work_modes or (job.work_mode,))))
     if request.english != "any":
         details.append({
@@ -78,25 +77,33 @@ def _job_block(job: Job, request: SearchRequest, now: datetime) -> list[str]:
             "unknown": "доступность из Беларуси не указана",
         }[belarus_status(job)])
     lines = [f"- [{title}]({link}){company}", f"  — {' · '.join(details)}"]
-    if description := _short_description(job, request.keywords):
+    if description := short_description(job, request.keywords):
         lines.append(f"  — {_md(description)}")
     return lines
 
 
-def render_markdown(request: SearchRequest, result: SearchResult) -> str:
+def render_markdown(request: SearchRequest, result: SearchResult, now: datetime | None = None) -> str:
     keywords = ", ".join(request.keywords) or "без ключевых слов"
+    location_filters = list(request.location_terms)
+    if request.location_status != "any":
+        location_filters.append({"known": "только с географией", "unknown": "география не указана"}[request.location_status])
+    location_filter = ", ".join(location_filters) or "любая"
+    filters = [request.company, ", ".join(request.tags), request.source_filter]
+    filters_line = " · ".join(_md(value) for value in filters if value)
     lines = [
         "# Отчёт по вакансиям", "",
-        f"Сформирован {_date(result.fetched_at)}",
-        f"Поиск: {_md(keywords)} · период: {request.age} · найдено: {result.total} · показано: {len(result.jobs)}",
+        f"Сформирован {_date(now or result.fetched_at)}",
+        f"Поиск: {_md(keywords)} · локация: {_md(location_filter)} · период: {request.age} · найдено: {result.total} · показано: {len(result.jobs)}",
         f"Ответили: {_md(', '.join(result.sources_succeeded)) or 'ни один источник'}",
         "",
     ]
+    if filters_line:
+        lines.extend([f"Дополнительные фильтры — {filters_line}", ""])
     for bucket in PERIODS[request.age]:
         jobs = result.buckets[bucket]
         lines.extend([f"## {BUCKET_TITLES[bucket]} ({len(jobs)})", ""])
         for job in jobs:
-            lines.extend(_job_block(job, request, result.fetched_at))
+            lines.extend(_job_block(job, request, now or result.fetched_at))
         if not jobs:
             lines.append("В этом периоде совпадений нет.")
         lines.append("")

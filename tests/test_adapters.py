@@ -73,3 +73,17 @@ class AdapterTests(TestCase):
         self.assertEqual(job.source, "telegram:python")
         self.assertEqual(job.url, "https://t.me/python/123")
         self.assertEqual(job.published_at, datetime(2026, 12, 4, 10, tzinfo=timezone.utc))
+
+    def test_jobs404_preserves_company_location_and_explicit_apply_link(self):
+        payload = """<div class="tgme_widget_message" data-post="jobs404/200">
+          <div class="tgme_widget_message_text">Python Developer в Example<br/>Удалённо, Европа<br/>
+          Требования: Python<br/>Откликнуться <a href="https://example.test/jobs/200">тут</a><br/>
+          <a href="https://t.me/jobs404">Новости канала</a></div>
+          <time class="time" datetime="2026-12-09T10:00:00Z">10:00</time></div>""".encode()
+        source = next(source for source in select_sources([]) if source.name == "telegram:jobs404")
+        with patch("vacancies_search.infrastructure.telegram.open_url", return_value=BytesIO(payload)):
+            job, = source.fetch(SearchRequest(keywords=("Python",)))
+        self.assertEqual((job.title, job.company, job.location, job.work_mode),
+                         ("Python Developer", "Example", "Удалённо, Европа", "remote"))
+        self.assertEqual(job.url, "https://t.me/jobs404/200")
+        self.assertEqual(job.apply_url, "https://example.test/jobs/200")

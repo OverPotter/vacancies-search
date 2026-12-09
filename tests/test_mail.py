@@ -1,0 +1,248 @@
+import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from vacancies_search.application.mail_worker import deliver_next
+from vacancies_search.application.search import VacancySnapshot
+from vacancies_search.domain.mail import DeliveryError, published_recipient
+from vacancies_search.domain.models import Job
+from vacancies_search.infrastructure.normalization import clean_text
+from vacancies_search.infrastructure.sqlite_applications import SqliteApplications
+from vacancies_search.infrastructure.sqlite_mail import SqliteMail
+from vacancies_search.infrastructure.smtp_delivery import SmtpSettings
+from vacancies_search.presentation.http_api import create_app
+
+
+JOB = Job("example", "Python Developer", "Example", "https://example.test/1")
+PDF = b"%PDF-1.4\n%%EOF\n"
+SETTINGS = SmtpSettings("localhost", 587, "starttls", "sender", "test-only", "sender@example.test")
+UPLOAD = {"headers": {"Content-Type": "application/pdf"}, "content": PDF}
+
+
+class MailTests(TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.db = Path(directory.name) / "mail.sqlite3"
+        self.applications = SqliteApplications(self.db)
+        self.store = SqliteMail(self.db)
+        self.now = datetime.now(timezone.utc)
+
+    def test_schedule_deduplicate_cancel_and_record_success(self):
+        self.store.save_resume("original.pdf", PDF)
+        future = self.now + timedelta(hours=1)
+        identifier = self.store.enqueue(JOB, "dev@example.test", "Subject", "Body", future)
+        self.assertIsNotNone(identifier)
+        self.assertIsNone(self.store.enqueue(JOB, "DEV@example.test", "Second", "Body", future))
+        accepted = []
+        self.assertFalse(deliver_next(self.store, accepted.append, self.now))
+        self.store.save_resume("replacement.pdf", PDF + b"\n")
+        self.assertTrue(deliver_next(SqliteMail(self.db), accepted.append, future))
+        self.assertFalse(deliver_next(self.store, accepted.append, future))
+        self.assertEqual(len(accepted), 1)
+        self.assertEqual(accepted[0].resume.name, "original.pdf")
+        self.assertEqual(accepted[0].resume.content, PDF)
+        self.assertFalse(self.store.cancel(identifier))
+        self.assertEqual(self.store.list()[0]["status"], "sent")
+        self.assertEqual(self.applications.list()[0].channel, "email")
+
+        cancelled = self.store.enqueue(JOB, "other@example.test", "Subject", "Body", future)
+        self.assertTrue(self.store.cancel(cancelled))
+        self.assertFalse(deliver_next(self.store, accepted.append, future))
+
+    def test_uncertain_delivery_does_not_count_as_application_or_retry(self):
+        self.store.save_resume("resume.pdf", PDF)
+        self.store.enqueue(JOB, "dev@example.test", "Subject", "Body", self.now)
+
+        def disconnect(_):
+            raise DeliveryError("uncertain", "Connection lost")
+
+        self.assertTrue(deliver_next(self.store, disconnect, self.now))
+        self.assertEqual(self.store.list()[0]["status"], "uncertain")
+        self.assertEqual(self.applications.list(), [])
+        self.assertFalse(deliver_next(self.store, self.fail, self.now))
+        self.assertIsNone(self.store.enqueue(JOB, "dev@example.test", "Retry", "Body", self.now))
+        other = replace(JOB, url="https://example.test/2")
+        self.assertIsNone(self.store.enqueue(other, "DEV@example.test", "Retry", "Body", self.now))
+
+    def test_recipient_deduplication_is_atomic_and_persists_after_delivery(self):
+        self.store.save_resume("resume.pdf", PDF)
+        other = replace(JOB, url="https://example.test/2")
+        with ThreadPoolExecutor(2) as workers:
+            first = workers.submit(self.store.enqueue, JOB, "dev@example.test", "One", "Body", self.now)
+            second = workers.submit(self.store.enqueue, other, "DEV@example.test", "Two", "Body", self.now)
+        self.assertEqual(sum(f.result() is not None for f in (first, second)), 1)
+        self.assertTrue(deliver_next(self.store, lambda _: None, self.now))
+        reopened = SqliteMail(self.db)
+        self.assertEqual(reopened.blocked_recipients(), {"dev@example.test"})
+        self.assertIsNone(reopened.enqueue(other, "Dev@example.test", "Retry", "Body", self.now))
+
+    def test_legacy_queued_duplicate_is_cancelled_before_delivery(self):
+        self.store.save_resume("resume.pdf", PDF)
+        self.store.enqueue(JOB, "dev@example.test", "One", "Body", self.now)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("""
+                INSERT INTO outgoing_mail (
+                    id, vacancy_key, url, title, company, source, recipient,
+                    subject, body, send_at, status, updated_at, error, channel, recipient_id
+                )
+                SELECT 'legacy-duplicate', 'https://example.test/2', 'https://example.test/2',
+                       title, company, source, 'DEV@example.test', subject, body, ?,
+                       status, updated_at, error, 'email', NULL
+                FROM outgoing_mail
+            """, ((self.now + timedelta(seconds=1)).isoformat(),))
+        sent = []
+        self.assertTrue(deliver_next(self.store, sent.append, self.now + timedelta(seconds=2)))
+        self.assertFalse(deliver_next(self.store, sent.append, self.now + timedelta(seconds=2)))
+        self.assertEqual(len(sent), 1)
+        self.assertEqual({row["status"] for row in self.store.list()}, {"sent", "cancelled"})
+
+    def test_starttls_before_login_and_one_recipient(self):
+        self.store.save_resume("Резюме Артура.pdf", PDF)
+        self.store.enqueue(JOB, "dev@example.test", "Отклик", "Тестовое письмо", self.now)
+        mail = self.store.claim(self.now)
+        with patch("vacancies_search.infrastructure.smtp_delivery.smtplib.SMTP") as client:
+            SETTINGS.send(mail)
+        self.assertEqual([call[0] for call in client.return_value.method_calls],
+                         ["starttls", "login", "send_message", "close"])
+        transmission = client.return_value.send_message.call_args
+        self.assertEqual(transmission.kwargs["to_addrs"], ["dev@example.test"])
+        self.assertEqual(transmission.args[0]["Subject"], "Отклик")
+        self.assertEqual(transmission.args[0].get_body().get_content().strip(), "Тестовое письмо")
+        attachment, = transmission.args[0].iter_attachments()
+        self.assertEqual(attachment.get_content_type(), "application/pdf")
+        self.assertEqual(attachment.get_filename(), "Резюме Артура.pdf")
+        self.assertEqual(attachment.get_payload(decode=True), PDF)
+
+    def test_smtp_fallback_only_on_connection_error(self):
+        self.store.save_resume("resume.pdf", PDF)
+        self.store.enqueue(JOB, "dev@example.test", "Отклик", "Тестовое письмо", self.now)
+        mail = self.store.claim(self.now)
+        settings = replace(SETTINGS, fallback_tls_port=465)
+        smtp = "vacancies_search.infrastructure.smtp_delivery.smtplib."
+        with patch(smtp + "SMTP", side_effect=TimeoutError), patch(smtp + "SMTP_SSL") as fallback:
+            settings.send(mail)
+        self.assertEqual(fallback.call_args.args, ("localhost", 465))
+        self.assertEqual([call[0] for call in fallback.return_value.method_calls], ["login", "send_message", "close"])
+        with patch(smtp + "SMTP") as primary, patch(smtp + "SMTP_SSL") as fallback:
+            primary.return_value.starttls.side_effect = TimeoutError
+            with self.assertRaises(DeliveryError):
+                settings.send(mail)
+            fallback.assert_not_called()
+
+    def test_http_template_and_queue(self):
+        template = {"subject": "{vacancy}", "body": "Hello {company}"}
+        body = {**template, "url": JOB.url, "title": JOB.title, "recipient": "dev@example.test",
+                "send_at": (self.now + timedelta(hours=1)).isoformat()}
+        with patch.dict(os.environ, {"VACANCIES_SMTP_HOST": ""}), TestClient(
+            create_app(self.db), base_url="http://localhost",
+        ) as client:
+            self.assertEqual(client.put("/api/mail/template", json=template).status_code, 204)
+            self.assertTrue(client.get("/api/telegram/template").json()["body"].startswith("Добрый день!"))
+            custom_telegram = {"subject": "{vacancy}", "body": "Отклик в Telegram"}
+            self.assertEqual(client.put("/api/telegram/template", json=custom_telegram).status_code, 204)
+            self.assertEqual(client.get("/api/telegram/template").json(), custom_telegram)
+            self.assertEqual(client.get("/api/mail/template").json(), template)
+            self.assertEqual(client.post("/api/mail", json=body).status_code, 503)
+
+        with patch.object(SmtpSettings, "from_env", return_value=SETTINGS), TestClient(
+            create_app(self.db), base_url="http://localhost",
+        ) as client:
+            self.assertEqual(client.post("/api/mail", json=body, headers={"Origin": "https://other.test"}).status_code, 403)
+            self.assertEqual(client.post("/api/mail", json=body).status_code, 409)
+            self.assertEqual(client.put("/api/mail/resume?filename=test.pdf", **UPLOAD).status_code, 200)
+            created = client.post("/api/mail", json=body)
+            self.assertEqual(created.status_code, 201)
+            self.assertEqual(client.post("/api/mail", json=body).status_code, 409)
+            self.assertEqual(client.get("/api/mail").json()["items"][0]["status"], "queued")
+            self.assertEqual(client.delete("/api/mail/" + created.json()["id"]).status_code, 204)
+            self.assertEqual(client.get("/api/mail").json()["items"][0]["status"], "cancelled")
+
+    def test_published_contacts(self):
+        self.assertEqual(published_recipient(replace(JOB, application_email=" hr@example.test ")), "hr@example.test")
+        job = replace(JOB, description="Куда отправить резюме:\nhr@example.test")
+        self.assertEqual(published_recipient(job), "hr@example.test")
+        html = '<p><a href="mailto:hr%40example.test?subject=Job">Send your CV</a></p>'
+        self.assertEqual(published_recipient(replace(job, description=clean_text(html, keep_mailto=True))),
+                         "hr@example.test")
+        self.assertEqual(published_recipient(replace(job, description="Privacy email: privacy@example.test")), "")
+        self.assertEqual(published_recipient(replace(job, description="Ответы: hr@example.test")), "")
+        self.assertEqual(published_recipient(replace(
+            job, description="Send your CV: hr@example.test\nApply: dev@example.test",
+        )), "")
+
+    def test_resume_upload_rejects_invalid_files(self):
+        with TestClient(create_app(self.db), base_url="http://localhost") as client:
+            path = "/api/mail/resume?filename=resume.pdf"
+            self.assertEqual(client.put(path, content=PDF).status_code, 415)
+            self.assertEqual(client.put(path, **{**UPLOAD, "content": b"%PDF-1.4"}).status_code, 422)
+            self.assertEqual(client.put(path, **{**UPLOAD, "content": b" " * (5 * 1024 * 1024 + 1)}).status_code, 413)
+            self.assertEqual(client.put("/api/mail/resume?filename=../resume.pdf", **UPLOAD).status_code, 422)
+            self.assertIsNone(client.get("/api/mail").json()["resume"])
+
+    def test_batch_uses_all_filtered_pages_and_requires_current_preview(self):
+        def dated_job(number, hours, **fields):
+            return replace(JOB, url=f"https://example.test/{number}",
+                           published_at=self.now - timedelta(hours=hours), **fields)
+
+        one = dated_job(1, 1, application_email="one@example.test")
+        two = dated_job(2, 2, description="Откликайтесь на two@example.test")
+        three = dated_job(3, 30, application_email="three@example.test")
+        four = dated_job(4, 90, application_email="four@example.test")
+        no_date = replace(one, url="https://example.test/undated", published_at=None)
+        prior = dated_job(5, 1, application_email="prior@example.test")
+        self.applications.record(prior, "telegram")
+        jobs = [one, two, three, four, prior, dated_job(6, 1), no_date,
+                dated_job(8, 3, application_email="ONE@example.test"),
+                dated_job(7, 1, company="Other", application_email="other@example.test")]
+        snapshot = VacancySnapshot(jobs, {}, ("habr",), self.now)
+
+        def factory(_):
+            class Search:
+                def collect(self, _):
+                    return snapshot
+
+            return Search()
+
+        with patch.object(SmtpSettings, "from_env", return_value=SETTINGS), TestClient(
+            create_app(self.db, service_factory=factory), base_url="http://localhost",
+        ) as client:
+            path = "/api/mail/batch/preview?source=habr&keyword=Python&company=Example&limit=1&page=2&age="
+            self.assertEqual(client.post(path + "24h").status_code, 409)
+            client.put("/api/mail/resume?filename=first.pdf", **UPLOAD).raise_for_status()
+            self.assertEqual(client.post(path + "all").status_code, 422)
+            page = client.get("/api/search?source=habr&keyword=Python&limit=1").json()
+            self.assertEqual(page["jobs"][0]["application_email"], "one@example.test")
+            for age, expected in (("24h", 2), ("3d", 3), ("7d", 4)):
+                response = client.post(path + age)
+                self.assertEqual(response.status_code, 200)
+                preview = response.json()
+                self.assertEqual(len(preview["items"]), expected)
+                self.assertEqual(preview["skipped"], {"no_email": 1, "already_applied": 1, "duplicate_recipient": 1})
+                self.assertEqual(preview["items"][0]["subject"], "Отклик на вакансию «Python Developer»")
+                self.assertIn("Здравствуйте, команда Example!", preview["items"][0]["body"])
+                self.assertEqual(self.store.list(), [])
+
+            def confirm(identifier):
+                return client.post(f"/api/mail/batch/{identifier}/confirm")
+
+            client.put("/api/mail/resume?filename=second.pdf", **UPLOAD).raise_for_status()
+            self.assertEqual(confirm(preview["id"]).status_code, 409)
+            fresh = client.post(path + "7d").json()
+            old_preview = client.post(path + "24h").json()
+            self.assertEqual(confirm(fresh["id"]).json(), {"queued": 4, "skipped": 0})
+            self.assertEqual(confirm(old_preview["id"]).json(), {"queued": 0, "skipped": 2})
+            self.assertEqual(confirm(fresh["id"]).status_code, 409)
+            self.assertEqual(len(self.store.list()), 4)
+            repeated = client.post(path + "24h").json()
+            self.assertIsNone(repeated["id"])
+            self.assertEqual(repeated["skipped"]["duplicate_recipient"], 1)

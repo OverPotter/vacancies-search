@@ -20,7 +20,7 @@ class RemotiveSource:
         payload = request_json("https://remotive.com/api/remote-jobs?" + urlencode(params))
         rows = payload["jobs"]
         for row in rows:
-            description = _text(row.get("description"))
+            description = _text(row.get("description"), keep_mailto=True)
             location = _text(row.get("candidate_required_location"))
             yield Job(
                 source=self.name,
@@ -43,7 +43,7 @@ class ArbeitnowSource:
         payload = request_json("https://www.arbeitnow.com/api/job-board-api")
         rows = payload["data"]
         for row in rows:
-            description = _text(row.get("description"))
+            description = _text(row.get("description"), keep_mailto=True)
             location = _text(row.get("location"))
             text = " ".join((description, location, _text(row.get("title"))))
             types = row.get("job_types", [])
@@ -57,6 +57,7 @@ class ArbeitnowSource:
                 work_mode=detect_work_mode(text, bool(row.get("remote"))),
                 employment=_text(types),
                 published_at=parse_datetime(row.get("created_at")),
+                tags=tuple(row.get("tags") or ()),
             )
 
 
@@ -72,7 +73,7 @@ class RemoteOkSource:
             raise ValueError("ожидался список вакансий Remote OK")
         rows = [row for row in payload if row.get("position")]
         for row in rows:
-            description = _text(row.get("description"))
+            description = _text(row.get("description"), keep_mailto=True)
             location = _text(row.get("location"))
             yield Job(
                 source=self.name,
@@ -84,6 +85,7 @@ class RemoteOkSource:
                 work_mode="remote",
                 published_at=parse_datetime(row.get("date") or row.get("epoch")),
                 tags=tuple(_text(tag) for tag in (row.get("tags") or []) if _text(tag)),
+                apply_url=row.get("apply_url") or "",
             )
 
 
@@ -97,7 +99,7 @@ class JobicySource:
         payload = request_json("https://jobicy.com/api/jobs?" + urlencode(params))
         rows = payload["jobs"]
         for row in rows:
-            description = _text(row.get("jobDescription"))
+            description = _text(row.get("jobDescription"), keep_mailto=True)
             location = _text(row.get("jobGeo"))
             yield Job(
                 source=self.name,
@@ -124,7 +126,7 @@ class HimalayasSource:
         payload = request_json("https://himalayas.app/jobs/api/search?" + urlencode(params))
         rows = payload["jobs"]
         for row in rows:
-            description = _text(row.get("description") or row.get("excerpt"))
+            description = _text(row.get("description") or row.get("excerpt"), keep_mailto=True)
             location = _text(row.get("locationRestrictions"))
             yield Job(
                 source=self.name,
@@ -138,6 +140,7 @@ class HimalayasSource:
                 updated_at=parse_datetime(row.get("pubDate")),
                 tags=tuple(row.get("categories") or ()),
                 summary=_text(row.get("excerpt")),
+                apply_url=row.get("applicationLink") or "",
             )
 
 
@@ -191,6 +194,8 @@ class HhSource:
                 work_mode=detect_work_mode(_text([item.get("name") for item in row.get("work_format") or []]) or _text(schedule.get("name"))),
                 employment=_text((row.get("employment") or {}).get("name")),
                 published_at=parse_datetime(row.get("published_at")),
+                application_email=_text((row.get("contacts") or {}).get("email")),
+                apply_url=row.get("apply_alternate_url") or "",
             )
 
 

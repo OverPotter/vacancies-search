@@ -1,0 +1,99 @@
+import { computed, onMounted, onUnmounted, reactive, shallowRef } from 'vue'
+import { emptyFilters, type Age, type Filters, type SearchResponse } from '../search'
+
+export function useVacancies() {
+  const keyword = shallowRef('Python')
+  const company = shallowRef('')
+  const filters = reactive(emptyFilters())
+  const age = shallowRef<Age>('all')
+  const page = shallowRef(1)
+  const data = shallowRef<SearchResponse | null>(null)
+  const loading = shallowRef(false)
+  const error = shallowRef('')
+  const reportQuery = shallowRef('')
+  let appliedQuery = { keyword: 'Python', company: '' }
+  let appliedFilters: Filters = emptyFilters()
+  let controller: AbortController | undefined
+
+  const activeFilters = computed(() => Number(filters.mode !== 'any')
+    + Number(filters.english !== 'any') + filters.locations.length
+    + Number(!!filters.tag) + Number(!!filters.source))
+
+  async function load(refresh = false) {
+    controller?.abort()
+    const current = new AbortController()
+    controller = current
+    const params = new URLSearchParams({ age: age.value, page: String(page.value) })
+    for (const word of appliedQuery.keyword.split(/\s+/).filter(Boolean)) params.append('keyword', word)
+    if (appliedQuery.company) params.set('company', appliedQuery.company)
+    for (const place of appliedFilters.locations) params.append('location', place)
+    if (appliedFilters.mode !== 'any') params.set('work_mode', appliedFilters.mode)
+    if (appliedFilters.english !== 'any') params.set('english', appliedFilters.english)
+    if (appliedFilters.tag) params.set('tag', appliedFilters.tag)
+    if (appliedFilters.source) params.set('source_filter', appliedFilters.source)
+    loading.value = true
+    error.value = ''
+    try {
+      const path = refresh ? '/api/refresh' : '/api/search'
+      const response = await fetch(path + '?' + params, {
+        method: refresh ? 'POST' : 'GET', signal: current.signal,
+      })
+      const payload = await response.json()
+      if (current.signal.aborted) return
+      if (response.status === 502 && payload.source_errors) {
+        data.value = payload
+        reportQuery.value = ''
+        error.value = 'Источники не ответили. Повторите поиск позже.'
+        return
+      }
+      if (!response.ok) throw new Error(payload.error || 'Поиск недоступен. Попробуйте ещё раз.')
+      data.value = payload
+      params.delete('page')
+      reportQuery.value = params.toString()
+    } catch (reason) {
+      if (!current.signal.aborted) {
+        reportQuery.value = ''
+        error.value = reason instanceof TypeError
+          ? 'Нет связи с локальным сервером. Проверьте запуск FastAPI.'
+          : reason instanceof Error ? reason.message : 'Поиск недоступен.'
+      }
+    } finally {
+      if (controller === current) loading.value = false
+    }
+  }
+
+  function submit() {
+    appliedQuery = { keyword: keyword.value.trim(), company: company.value.trim() }
+    return applyFilters(true)
+  }
+
+  function applyFilters(refresh = false) {
+    appliedFilters = { ...filters, locations: [...filters.locations] }
+    page.value = 1
+    return load(refresh)
+  }
+
+  function resetFilters() {
+    Object.assign(filters, emptyFilters())
+    age.value = 'all'
+    return applyFilters()
+  }
+
+  function setAge(value: Age) {
+    age.value = value
+    return applyFilters()
+  }
+
+  function setPage(value: number) {
+    page.value = value
+    return load()
+  }
+
+  onMounted(() => { void load() })
+  onUnmounted(() => controller?.abort())
+
+  return {
+    keyword, company, filters, age, data, loading, error, activeFilters, reportQuery,
+    submit, applyFilters, resetFilters, setAge, setPage, reload: () => load(), refresh: () => load(true),
+  }
+}

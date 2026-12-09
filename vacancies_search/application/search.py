@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Iterable, Optional, Protocol
 
@@ -15,13 +16,43 @@ class VacancySource(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class VacancySnapshot:
+    jobs: list[Job]
+    source_errors: dict[str, str]
+    sources_succeeded: tuple[str, ...]
+    fetched_at: datetime
+
+    def select(self, request: SearchRequest, now: datetime) -> SearchResult:
+        oldest = datetime.min.replace(tzinfo=timezone.utc)
+        jobs = sorted(
+            self.jobs,
+            key=lambda job: job.published_at if publication_age(job, now) is not None else oldest,
+            reverse=True,
+        )
+        buckets = {band: [] for band in BUCKETS}
+        seen = set()
+        for job in jobs:
+            key = job.key
+            if not job.title or not key or key in seen:
+                continue
+            if matches_request(job, request) and within_age(job, request.age, now):
+                seen.add(key)
+                if request.limit is None or len(seen) <= request.limit:
+                    buckets[age_band(job, now)].append(job)
+
+        return SearchResult(buckets, self.source_errors, self.sources_succeeded, self.fetched_at, len(seen))
+
+
 class SearchService:
     def __init__(self, sources: Iterable[VacancySource]):
         self._sources = tuple(sources)
 
     def search(self, request: SearchRequest, now: Optional[datetime] = None) -> SearchResult:
-        current_time = now or datetime.now(timezone.utc)
+        snapshot = self.collect(request)
+        return snapshot.select(request, now or snapshot.fetched_at)
 
+    def collect(self, request: SearchRequest) -> VacancySnapshot:
         def collect(source: VacancySource):
             fetched = []
             try:
@@ -41,20 +72,4 @@ class SearchService:
                     succeeded.append(source.name)
                 jobs.extend(fetched)
 
-        oldest = datetime.min.replace(tzinfo=timezone.utc)
-        jobs.sort(
-            key=lambda job: job.published_at if publication_age(job, current_time) is not None else oldest,
-            reverse=True,
-        )
-        buckets = {band: [] for band in BUCKETS}
-        seen = set()
-        for job in jobs:
-            key = job.key
-            if not job.title or not key or key in seen:
-                continue
-            if matches_request(job, request) and within_age(job, request.age, current_time):
-                seen.add(key)
-                if request.limit is None or len(seen) <= request.limit:
-                    buckets[age_band(job, current_time)].append(job)
-
-        return SearchResult(buckets, errors, tuple(succeeded), current_time, len(seen))
+        return VacancySnapshot(jobs, errors, tuple(succeeded), datetime.now(timezone.utc))
