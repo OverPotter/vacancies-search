@@ -111,6 +111,11 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(self.search(jobs).jobs, [unknown, remote, belarus])
         self.assertEqual(self.search(jobs, work_mode="remote").jobs, [remote])
 
+    def test_hh_russia_search_excludes_office_even_if_listing_has_foreign_location(self):
+        office = replace(BASE_JOB, source="hh", location="Индия", work_mode="office")
+        self.assertEqual(self.search([office], hh_areas=("113",)).jobs, [])
+        self.assertEqual(self.search([office], hh_areas=("113", "16")).jobs, [office])
+
     def test_canonical_url_deduplication_preserves_listing_id(self):
         jobs = [
             replace(BASE_JOB, url="https://example.test/job?gh_jid=1&utm_source=feed"),

@@ -261,7 +261,7 @@ def _dashboard_payload(
     cached: CachedSnapshot, request: SearchRequest, now: datetime, page: int, applied_keys: set[str],
 ) -> dict:
     snapshot = cached.snapshot
-    available = snapshot.select(SearchRequest(keywords=request.keywords), now)
+    available = snapshot.select(SearchRequest(keywords=request.keywords, hh_areas=request.hh_areas), now)
     filtered = snapshot.select(replace(request, age="all", limit=None), now)
     counts = {key: len(rows) for key, rows in filtered.buckets.items()}
     active = {

@@ -19,6 +19,7 @@ from vacancies_search.domain.models import (
 from vacancies_search.infrastructure.apply_pages import inspect_page
 from vacancies_search.infrastructure.catalog import ATS_SOURCES, DEFAULT_SOURCES, custom_feeds, select_sources
 from vacancies_search.infrastructure.browser_apply import Candidate, run_browser, SUPPORTED
+from vacancies_search.infrastructure.job_boards import hh_default_areas
 from vacancies_search.presentation.hh_browser import SITES, vacancy_site
 from vacancies_search.reporting.markdown import render_markdown
 from vacancies_search.reporting.structured import render_csv, render_json, render_text
@@ -53,7 +54,7 @@ def search_command(args: argparse.Namespace) -> int:
         location_status=args.location_status,
         company=args.company,
         tags=tuple(args.tag),
-        hh_areas=tuple(args.area),
+        hh_areas=tuple(args.area) or (hh_default_areas() if "hh" in names else ()),
     )
     result = SearchService(sources).search(request)
     report = render_markdown(request, result) if args.format == "markdown" else RENDERERS[args.format](result)

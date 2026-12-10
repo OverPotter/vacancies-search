@@ -121,7 +121,8 @@ def matches_request(job: Job, request: SearchRequest) -> bool:
         return False
     modes = job.work_modes or (job.work_mode,)
     if "hybrid" in modes or "office" in modes:
-        russian = job.country_code == "RU" or (
+        russian_hh_search = job.source == "hh" and set(request.hh_areas) == {"113"}
+        russian = russian_hh_search or job.country_code == "RU" or (
             not job.country_code and (job.source == "trudvsem" or RUSSIAN_LOCATION.search(geographic_location(job)))
         )
         if russian:
