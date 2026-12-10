@@ -4,6 +4,7 @@ from os import environ
 from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 
 from vacancies_search.domain.models import SearchRequest
 from vacancies_search.infrastructure.ats import GreenhouseSource
@@ -57,11 +58,30 @@ class AdapterTests(TestCase):
 
     def test_hh_explains_forbidden_response_without_token(self):
         error = HTTPError("https://api.hh.ru/vacancies", 403, "Forbidden", {}, BytesIO(b"{}"))
-        with patch.dict(environ, {"HH_ACCESS_TOKEN": ""}):
+        with patch.dict(environ, {"HH_ACCESS_TOKEN": "", "HH_CLIENT_ID": "", "HH_CLIENT_SECRET": ""}):
             with patch("vacancies_search.infrastructure.http.urllib.request.urlopen", side_effect=error) as open_request:
                 with self.assertRaisesRegex(RuntimeError, r"HTTP 403.*Укажите OAuth-токен приложения в HH_ACCESS_TOKEN"):
                     list(HhSource().fetch(SearchRequest(keywords=("Python",))))
         self.assertIsNone(open_request.call_args.args[0].get_header("Authorization"))
+
+    def test_hh_oauth_client_credentials_and_paginated_areas(self):
+        payloads = [
+            BytesIO(b'{"access_token":"fake-access-token"}'),
+            BytesIO(b'{"pages":2,"items":[{"name":"Python A","alternate_url":"https://hh.ru/vacancy/1"}]}'),
+            BytesIO(b'{"pages":2,"items":[{"name":"Python B","alternate_url":"https://hh.ru/vacancy/2"}]}'),
+        ]
+        settings = {"HH_ACCESS_TOKEN": "", "HH_CLIENT_ID": "sample-client", "HH_CLIENT_SECRET": "fake-secret"}
+        with patch.dict(environ, settings), patch(
+            "vacancies_search.infrastructure.http.urllib.request.urlopen", side_effect=payloads,
+        ) as request:
+            jobs = list(HhSource().fetch(SearchRequest(keywords=("Python",), hh_areas=("113", "16"))))
+        token, first, second = [call.args[0] for call in request.call_args_list]
+        self.assertEqual(token.full_url, "https://api.hh.ru/token")
+        self.assertEqual(parse_qs(token.data.decode())["grant_type"], ["client_credentials"])
+        self.assertEqual(first.get_header("Authorization"), "Bearer fake-access-token")
+        self.assertEqual(parse_qs(urlsplit(first.full_url).query)["area"], ["113", "16"])
+        self.assertEqual(parse_qs(urlsplit(second.full_url).query)["page"], ["1"])
+        self.assertEqual([job.title for job in jobs], ["Python A", "Python B"])
 
     def test_russian_calendar_date_is_labelled_day_only(self):
         payload = {"results": {"vacancies": [{"vacancy": {

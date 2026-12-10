@@ -46,7 +46,11 @@ class CachedSearch:
         self, sources: list[VacancySource], request: SearchRequest, refresh: bool = False,
     ) -> CachedSnapshot:
         keywords = tuple(dict.fromkeys(" ".join(term.split()) for term in request.keywords if term.strip()))
-        key = json.dumps([5, [term.casefold() for term in keywords], [source.name for source in sources], self.scope])
+        names = [source.name for source in sources]
+        scope = [5, [term.casefold() for term in keywords], names, self.scope]
+        if "hh" in names:
+            scope.append(sorted(set(request.hh_areas)))
+        key = json.dumps(scope)
         started = self.clock()
         with self.locks[hash(key) % len(self.locks)]:
             cached = self.cache.get(key)
@@ -56,7 +60,7 @@ class CachedSearch:
             ):
                 return CachedSnapshot(cached, "hit")
 
-            snapshot = self.service_factory(sources).collect(SearchRequest(keywords=keywords))
+            snapshot = self.service_factory(sources).collect(SearchRequest(keywords=keywords, hh_areas=request.hh_areas))
             snapshot = replace(snapshot, fetched_at=self.clock())
             if snapshot.sources_succeeded:
                 self.cache.save(key, snapshot)

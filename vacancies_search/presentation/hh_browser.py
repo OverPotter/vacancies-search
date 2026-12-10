@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import re
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+SITES = ("hh.ru", "rabota.by")
+PROFILE = Path.home() / ".vacancies-search" / "hh-browser"
+APPLIED = re.compile(r"^(Вы откликнулись|Ваш отклик отправлен работодателю|Вы уже откликались на эту вакансию)$")
+UNCONFIRMED = "HH не подтвердил отклик. Проверьте раздел «Отклики» на сайте перед повторным запуском."
+
+
+@contextmanager
+def browser_page(site, *, headless):
+    try:
+        from playwright.sync_api import Error, TimeoutError, sync_playwright
+    except ImportError as error:
+        raise ValueError("Установите Playwright: python3 -m pip install '.[browser]'") from error
+
+    profile = PROFILE / site
+    if headless and not profile.is_dir():
+        raise ValueError(f"Сначала войдите на сайт: python3 vacancies_search.py hh-login --site {site}")
+    PROFILE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    profile.mkdir(mode=0o700, exist_ok=True)
+    with sync_playwright() as playwright:
+        try:
+            context = playwright.chromium.launch_persistent_context(profile, headless=headless)
+        except Error as error:
+            raise OSError("Не удалось запустить Chromium. Проверьте установку командой python3 -m playwright install chromium и закройте другие окна этого профиля.") from error
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.set_default_timeout(12000)
+            yield page
+        except TimeoutError as error:
+            raise OSError("Страница HH не ответила вовремя.") from error
+        except Error as error:
+            raise OSError("Ошибка при открытии или чтении страницы HH.") from error
+        finally:
+            context.close()
+
+
+def open_page(page, url):
+    response = page.goto(url, wait_until="domcontentloaded")
+    if response and response.status >= 400:
+        raise OSError(f"Сайт HH вернул HTTP {response.status}.")
+
+
+def login(site):
+    with browser_page(site, headless=False) as page:
+        open_page(page, f"https://{site}/account/login?backurl=%2F")
+        try:
+            input("Войдите на сайт в открывшемся окне, затем нажмите Enter здесь. ")
+        except EOFError as error:
+            raise ValueError("Запустите вход в интерактивном терминале.") from error
+        if urlsplit(page.url).path.startswith("/account/"):
+            raise ValueError("Вход ещё не завершён. Повторите команду hh-login.")
+    print("Профиль сохранён для следующих откликов.")
+
+
+def vacancy_site(url: str) -> str:
+    from_site = urlsplit(url)
+    site = (from_site.hostname or "").removeprefix("www.")
+    if (from_site.scheme != "https" or site not in SITES or from_site.netloc.lower() not in {site, f"www.{site}"}
+            or not re.fullmatch(r"/vacancy/[0-9]+/?", from_site.path)):
+        raise ValueError("Нужна HTTPS-ссылка на карточку вакансии hh.ru или rabota.by.")
+    return site
+
+
+def send_application(url):
+    site = vacancy_site(url)
+    with browser_page(site, headless=True) as page:
+        from playwright.sync_api import Error, TimeoutError
+
+        open_page(page, url)
+        if (urlsplit(page.url).hostname or "").removeprefix("www.") != site:
+            raise ValueError("Сайт перенаправил на другой домен. Проверьте вакансию в браузере.")
+
+        applied = page.get_by_text(APPLIED).filter(visible=True)
+        apply_button = page.locator('[data-qa="vacancy-response-link-top"]').filter(visible=True)
+        signed_out = page.locator('[data-qa~="mainmenu_loginButton"]').filter(visible=True)
+        if signed_out.first.is_visible() or urlsplit(page.url).path.startswith("/account/"):
+            raise ValueError(f"Сессия истекла. Выполните hh-login --site {site}.")
+        try:
+            applied.or_(apply_button).first.wait_for()
+        except TimeoutError as error:
+            raise ValueError("Кнопка отклика недоступна. Проверьте вакансию на сайте HH.") from error
+        if applied.first.is_visible():
+            print("На эту вакансию уже есть отклик.")
+            return
+
+        try:
+            apply_button.click()
+            dialog = page.get_by_role("dialog").filter(has_text="Резюме для отклика", visible=True)
+            confirm = dialog.get_by_role("button", name="Откликнуться", exact=True).filter(visible=True)
+            applied.or_(confirm).first.wait_for()
+            if not applied.first.is_visible():
+                confirm.click()
+                applied.first.wait_for()
+        except Error as error:
+            raise OSError(UNCONFIRMED) from error
+    print("Сайт подтвердил отклик.")

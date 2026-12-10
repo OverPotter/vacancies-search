@@ -68,6 +68,7 @@ export interface SearchResponse {
 
 export const sourceLabel = (name: string) => ({
   habr: 'Хабр Карьера',
+  hh: 'HeadHunter',
   trudvsem: 'Работа России',
   pythonorg: 'Python.org',
   jobicy: 'Jobicy',

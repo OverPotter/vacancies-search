@@ -24,6 +24,7 @@ from vacancies_search.domain.apply import https_url
 from vacancies_search.domain.models import AGE_WINDOWS, BUCKETS, Job, SearchRequest, SearchResult
 from vacancies_search.domain.policies import geographic_location
 from vacancies_search.infrastructure.catalog import DEFAULT_SOURCES, custom_feeds, select_sources
+from vacancies_search.infrastructure.job_boards import hh_default_areas
 from vacancies_search.infrastructure.sqlite_applications import SqliteApplications
 from vacancies_search.infrastructure.sqlite_cache import SqliteSnapshotCache
 from vacancies_search.infrastructure.sqlite_mail import SqliteMail
@@ -46,6 +47,7 @@ SEARCH_PARAMETERS = [
         ("keyword", {"type": "array", "items": {"type": "string"}}),
         ("company", {"type": "string"}),
         ("location", {"type": "array", "items": {"type": "string"}}),
+        ("area", {"type": "array", "items": {"type": "string"}, "description": "ID региона HH.ru"}),
         ("location_status", {"enum": ["any", "known", "unknown"]}),
         ("tag", {"type": "array", "items": {"type": "string"}}),
         ("age", {"enum": ["all", "24h", "3d", "7d"]}),
@@ -74,7 +76,7 @@ def _parse_request(query: str) -> tuple[SearchRequest, list[str], int]:
     values = parse_qs(query, keep_blank_values=True, max_num_fields=50)
     allowed = {
         "keyword", "q", "source", "english", "belarus", "location", "location_status",
-        "work_mode", "age", "limit", "telegram", "company", "tag", "page", "source_filter",
+        "work_mode", "age", "limit", "telegram", "company", "tag", "page", "source_filter", "area",
     }
     if unexpected := sorted(values.keys() - allowed):
         raise ValueError(f"неизвестные параметры: {', '.join(unexpected)}")
@@ -103,6 +105,7 @@ def _parse_request(query: str) -> tuple[SearchRequest, list[str], int]:
         location_terms=tuple(values.get("location", [])),
         location_status=scalar("location_status", "any"),
         source_filter=scalar("source_filter", ""),
+        hh_areas=tuple(values.get("area", hh_default_areas() if "hh" in names else ())),
     ), names, page
 
 

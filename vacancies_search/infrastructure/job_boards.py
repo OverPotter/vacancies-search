@@ -9,7 +9,8 @@ from urllib.parse import urlencode
 from vacancies_search.domain.models import Job, SearchRequest
 from vacancies_search.domain.policies import detect_work_mode
 from .normalization import clean_text as _text, parse_datetime
-from .http import USER_AGENT, request_json
+from .hh_auth import hh_headers
+from .http import request_json
 
 
 class RemotiveSource:
@@ -174,44 +175,57 @@ class TrudVsemSource:
             )
 
 
+def hh_default_areas() -> tuple[str, ...]:
+    return tuple(area.strip() for area in getenv("HH_AREAS", "").split(",") if area.strip())
+
+
 class HhSource:
     name = "hh"
 
     def fetch(self, request: SearchRequest) -> Iterable[Job]:
-        params = {"per_page": "100", "text": " ".join(request.keywords)}
-        token = getenv("HH_ACCESS_TOKEN", "").strip()
-        headers = {"HH-User-Agent": getenv("HH_USER_AGENT", "").strip() or USER_AGENT}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        headers = hh_headers()
+        areas = request.hh_areas or hh_default_areas()
+        params = [("per_page", "100"), ("text", " ".join(request.keywords))]
+        params.extend(("area", area) for area in dict.fromkeys(areas))
+        max_pages = 20
+        for page in range(max_pages):
+            payload = self._fetch_page(params + [("page", str(page))], headers)
+            for row in payload["items"]:
+                yield self._job(row)
+            if page + 1 >= payload.get("pages", 1) or not payload["items"]:
+                break
+
+    def _fetch_page(self, params, headers):
         try:
-            payload = request_json("https://api.hh.ru/vacancies?" + urlencode(params), headers=headers)
+            return request_json("https://api.hh.ru/vacancies?" + urlencode(params), headers=headers)
         except HTTPError as error:
             if error.code not in (401, 403):
                 raise
             error.close()
             hint = (
                 "Проверьте HH_ACCESS_TOKEN и доступ приложения к поиску вакансий."
-                if token else "Укажите OAuth-токен приложения в HH_ACCESS_TOKEN."
+                if "Authorization" in headers else
+                "Укажите OAuth-токен приложения в HH_ACCESS_TOKEN или пару HH_CLIENT_ID и HH_CLIENT_SECRET."
             )
             raise RuntimeError(f"HH.ru отклонил запрос (HTTP {error.code}). {hint}") from error
-        rows = payload["items"]
-        for row in rows:
-            snippet = row.get("snippet") or {}
-            description = ". ".join(filter(None, (_text(snippet.get("requirement")), _text(snippet.get("responsibility")))))
-            area = row.get("area") or {}
-            schedule = row.get("schedule") or {}
-            yield Job(
-                source=self.name,
-                title=_text(row.get("name")),
-                company=_text((row.get("employer") or {}).get("name")),
-                url=row.get("alternate_url") or "",
-                description=description,
-                location=_text(area.get("name")),
-                work_mode=detect_work_mode(_text([item.get("name") for item in row.get("work_format") or []]) or _text(schedule.get("name"))),
-                employment=_text((row.get("employment") or {}).get("name")),
-                published_at=parse_datetime(row.get("published_at")),
-                application_email=_text((row.get("contacts") or {}).get("email")),
-                apply_url=row.get("apply_alternate_url") or "",
-            )
+
+    def _job(self, row) -> Job:
+        snippet = row.get("snippet") or {}
+        description = ". ".join(filter(None, (_text(snippet.get("requirement")), _text(snippet.get("responsibility")))))
+        area = row.get("area") or {}
+        schedule = row.get("schedule") or {}
+        return Job(
+            source=self.name,
+            title=_text(row.get("name")),
+            company=_text((row.get("employer") or {}).get("name")),
+            url=row.get("alternate_url") or "",
+            description=description,
+            location=_text(area.get("name")),
+            work_mode=detect_work_mode(_text([item.get("name") for item in row.get("work_format") or []]) or _text(schedule.get("name"))),
+            employment=_text((row.get("employment") or {}).get("name")),
+            published_at=parse_datetime(row.get("published_at")),
+            application_email=_text((row.get("contacts") or {}).get("email")),
+            apply_url=row.get("apply_alternate_url") or "",
+        )
 
 

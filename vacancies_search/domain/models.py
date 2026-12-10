@@ -64,8 +64,11 @@ class SearchRequest:
     company: str = ""
     tags: tuple[str, ...] = ()
     source_filter: str = ""
+    hh_areas: tuple[str, ...] = ()
 
     def __post_init__(self):
+        if any(not area.isascii() or not area.isdecimal() or int(area) < 1 for area in self.hh_areas):
+            raise ValueError("area: укажите числовой идентификатор региона HH.ru")
         terms = tuple(dict.fromkeys(" ".join(term.split()) for term in self.location_terms if term.strip()))
         object.__setattr__(self, "location_terms", terms)
         options = {

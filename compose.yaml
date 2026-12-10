@@ -15,7 +15,10 @@ services:
       VACANCIES_TELEGRAM_API_HASH: "${VACANCIES_TELEGRAM_API_HASH:-}"
       VACANCIES_TELEGRAM_PHONE: "${VACANCIES_TELEGRAM_PHONE:-}"
       HH_ACCESS_TOKEN: "${HH_ACCESS_TOKEN:-}"
+      HH_CLIENT_ID: "${HH_CLIENT_ID:-}"
+      HH_CLIENT_SECRET: "${HH_CLIENT_SECRET:-}"
       HH_USER_AGENT: "${HH_USER_AGENT:-}"
+      HH_AREAS: "${HH_AREAS:-}"
     volumes:
       - vacancies-data:/var/lib/vacancies
     healthcheck:

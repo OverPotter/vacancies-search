@@ -23,6 +23,14 @@ const options = shallowRef<ApplyOptions | null>(null)
 const site = computed(() => options.value?.site_url || props.job.apply_url)
 const telegram = computed(() => props.job.telegram_url || options.value?.telegram_url)
 const provider = computed(() => options.value?.provider || props.job.apply_provider)
+const hhCommand = computed(() => {
+  if (props.job.source !== 'hh') return ''
+  const vacancy = props.job.url.match(/^https:\/\/(?:www\.)?(hh\.ru|rabota\.by)(\/vacancy\/[0-9]+)\/?(?:[?#]|$)/)
+  return vacancy && {
+    login: `vacancies-search hh-login --site ${vacancy[1]}`,
+    send: `vacancies-search apply 'https://${vacancy[1]}${vacancy[2]}' --send`,
+  }
+})
 const compose = () => emit('compose', {
   ...props.job, application_email: options.value?.email || props.job.application_email,
   telegram_url: telegram.value || '',
@@ -95,6 +103,11 @@ async function toggleOptions() {
       <a v-if="telegram" :href="telegram" target="_blank" rel="noopener noreferrer">Открыть контакт Telegram ↗</a>
       <p v-if="provider === 'habr'">Гостевую форму, если она доступна, заполняет <code>vacancies-search apply-form</code>.</p>
       <p v-else-if="['greenhouse', 'lever'].includes(provider)">Для автозаполнения формы используйте <code>vacancies-search apply-form</code>.</p>
+      <details v-if="hhCommand">
+        <summary>Отклик из терминала</summary>
+        <p>Первый вход: <code>{{ hhCommand.login }}</code></p>
+        <code>{{ hhCommand.send }}</code>
+      </details>
       <p v-if="options?.email">{{ options.email }}</p>
       <p v-else-if="inspecting" role="status">Проверяем страницу вакансии…</p>
       <p v-else-if="options?.status === 'unavailable'">Страница источника недоступна для проверки.</p>

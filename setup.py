@@ -10,7 +10,7 @@ setup(
     extras_require={
         "web": ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"],
         "test": ["httpx>=0.27,<1"],
-        "browser": ["playwright>=1.50,<2"],
+        "browser": ["playwright>=1.51,<2"],
         "telegram": ["Telethon>=1.42,<2"],
     },
     entry_points={"console_scripts": ["vacancies-search=vacancies_search.presentation.cli:main"]},

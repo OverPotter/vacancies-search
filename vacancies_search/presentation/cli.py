@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import webbrowser
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -14,6 +15,7 @@ from vacancies_search.domain.models import (
 from vacancies_search.infrastructure.apply_pages import inspect_page
 from vacancies_search.infrastructure.catalog import ATS_SOURCES, DEFAULT_SOURCES, custom_feeds, select_sources
 from vacancies_search.infrastructure.browser_apply import Candidate, run_browser, SUPPORTED
+from vacancies_search.presentation.hh_browser import SITES, vacancy_site
 from vacancies_search.reporting.markdown import render_markdown
 from vacancies_search.reporting.structured import render_csv, render_json, render_text
 
@@ -47,6 +49,7 @@ def search_command(args: argparse.Namespace) -> int:
         location_status=args.location_status,
         company=args.company,
         tags=tuple(args.tag),
+        hh_areas=tuple(args.area),
     )
     result = SearchService(sources).search(request)
     report = render_markdown(request, result) if args.format == "markdown" else RENDERERS[args.format](result)
@@ -66,6 +69,24 @@ def sources_command(args: argparse.Namespace) -> int:
     print("Доски компаний: " + ", ".join(f"{provider}:BOARD" for provider in ATS_SOURCES))
     print("Собственные ленты: --rss URL")
     print("Telegram: --telegram CHANNEL или https://t.me/CHANNEL")
+    return 0
+
+
+def hh_login_command(args: argparse.Namespace) -> int:
+    from vacancies_search.presentation.hh_browser import login
+
+    login(args.site)
+    return 0
+
+
+def hh_apply_command(args: argparse.Namespace) -> int:
+    from vacancies_search.presentation.hh_browser import send_application
+
+    vacancy_site(args.url)
+    if args.send:
+        send_application(args.url)
+    elif not webbrowser.open(args.url):
+        raise OSError("Не удалось открыть браузер.")
     return 0
 
 
@@ -129,6 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     search = subparsers.add_parser("search", help="Найти вакансии и сформировать отчёт")
     search.add_argument("--keyword", action="append", default=[], help="Ключевое слово. Можно повторять")
+    search.add_argument("--area", action="append", default=[], help="ID региона HH.ru. Можно повторять")
     search.add_argument("--source", action="append", default=[], help="Источник или ATS:BOARD. Можно повторять")
     for provider in ATS_SOURCES:
         search.add_argument(f"--{provider}-board", action="append", default=[], metavar="BOARD")
@@ -156,6 +178,13 @@ def build_parser() -> argparse.ArgumentParser:
     login = subparsers.add_parser("telegram-login", help="Подключить личный Telegram к локальной очереди")
     login.add_argument("--cache", default=".cache/vacancies.sqlite3", help="Путь к SQLite сервера")
     login.set_defaults(handler=telegram_login_command)
+    hh_login = subparsers.add_parser("hh-login", help="Сохранить сессию HH в локальном Chromium")
+    hh_login.add_argument("--site", choices=SITES, default="hh.ru")
+    hh_login.set_defaults(handler=hh_login_command)
+    hh_apply = subparsers.add_parser("apply", help="Открыть вакансию HH или отправить выбранный отклик")
+    hh_apply.add_argument("url", help="Ссылка на вакансию hh.ru или rabota.by")
+    hh_apply.add_argument("--send", action="store_true", help="Отправить один отклик с резюме по умолчанию")
+    hh_apply.set_defaults(handler=hh_apply_command)
     apply_form = subparsers.add_parser(
         "apply-form", help="Открыть и заполнить публичную форму отклика",
     )

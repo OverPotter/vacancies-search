@@ -42,9 +42,11 @@ cp -n .env.example .env
 
 ### HH.ru
 
-Если HH.ru возвращает HTTP 401 или 403, зарегистрируйте приложение в кабинете разработчика. Получите `access_token` через OAuth `client_credentials` и укажите его в `HH_ACCESS_TOKEN`. В `HH_USER_AGENT` укажите имя приложения и контакт, например `"vacancies-search/0.2 (you@example.com)"`. [Кабинет разработчика](https://dev.hh.ru/admin) · [Авторизация приложения](https://api.hh.ru/openapi/redoc#tag/Avtorizaciya-prilozheniya/operation/authorize)
+Укажите `HH_CLIENT_ID` и `HH_CLIENT_SECRET` зарегистрированного приложения в локальном `.env`. Сервер получает OAuth-токен при первом запросе к HH.ru. Если задан `HH_ACCESS_TOKEN`, сервер использует его. В `HH_USER_AGENT` укажите имя приложения и контакт, например `"vacancies-search/0.2 (you@example.com)"`. [Кабинет разработчика](https://dev.hh.ru/admin) · [Авторизация приложения](https://api.hh.ru/openapi/redoc#tag/Avtorizaciya-prilozheniya/operation/authorize)
 
-Для запуска CLI вне Docker передайте эти переменные в окружение терминала и выполните `python3 vacancies_search.py search --source hh --keyword Python`.
+Укажите `HH_AREAS=113,16` для поиска по России и Беларуси. Для отдельного запроса используйте `--area 113 --area 16` в CLI или `area=113&area=16` в локальном API. HH.ru возвращает до 2000 результатов на запрос. Для запуска CLI вне Docker передайте настройки HH в окружение терминала.
+
+В «Способах отклика» на карточке HH есть команда Playwright для выбранной вакансии. Установите локально `python3 -m pip install '.[browser]'` и `python3 -m playwright install chromium`. Один раз войдите через `vacancies-search hh-login` или `vacancies-search hh-login --site rabota.by`. Затем выполните команду из карточки. Она использует сохранённую сессию браузера и резюме по умолчанию. Если сайт просит заполнить анкету или пройти проверку, откройте форму по ссылке из карточки.
 
 ## Отклики
 
