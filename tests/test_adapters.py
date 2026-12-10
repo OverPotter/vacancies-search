@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 from io import BytesIO
 from os import environ
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -10,6 +12,7 @@ from vacancies_search.domain.models import SearchRequest
 from vacancies_search.infrastructure.ats import GreenhouseSource
 from vacancies_search.infrastructure.catalog import select_sources
 from vacancies_search.infrastructure.feeds import RssSource
+from vacancies_search.infrastructure.hh_auth import _request_token, hh_headers
 from vacancies_search.infrastructure.job_boards import HhSource, HimalayasSource, TrudVsemSource
 from vacancies_search.infrastructure.normalization import parse_datetime
 from vacancies_search.infrastructure.telegram import TelegramSource
@@ -95,6 +98,20 @@ class AdapterTests(TestCase):
             job, = HhSource().fetch(SearchRequest())
         self.assertEqual(job.work_modes, ("remote", "office"))
         self.assertEqual(job.country_code, "RU")
+
+    def test_hh_reuses_persisted_app_token_after_process_cache_is_cleared(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "hh-app-token.json"
+            settings = {"HH_ACCESS_TOKEN": "", "HH_CLIENT_ID": "persistent-client",
+                        "HH_CLIENT_SECRET": "fake-secret", "HH_TOKEN_FILE": str(path)}
+            with patch.dict(environ, settings), patch(
+                "vacancies_search.infrastructure.hh_auth.request_json", return_value={"access_token": "saved-token"},
+            ) as request:
+                self.assertEqual(hh_headers()["Authorization"], "Bearer saved-token")
+                _request_token.cache_clear()
+                self.assertEqual(hh_headers()["Authorization"], "Bearer saved-token")
+                request.assert_called_once()
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_russian_calendar_date_is_labelled_day_only(self):
         payload = {"results": {"vacancies": [{"vacancy": {

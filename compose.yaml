@@ -17,6 +17,7 @@ services:
       HH_ACCESS_TOKEN: "${HH_ACCESS_TOKEN:-}"
       HH_CLIENT_ID: "${HH_CLIENT_ID:-}"
       HH_CLIENT_SECRET: "${HH_CLIENT_SECRET:-}"
+      HH_TOKEN_FILE: /var/lib/vacancies/hh-app-token.json
       HH_USER_AGENT: "${HH_USER_AGENT:-}"
       HH_AREAS: "${HH_AREAS:-}"
     volumes:
