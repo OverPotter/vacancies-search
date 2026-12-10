@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta, timezone
+from functools import lru_cache
 from os import getenv
 from typing import Iterable
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 
 from vacancies_search.domain.models import Job, SearchRequest
@@ -172,6 +174,7 @@ class TrudVsemSource:
                 published_at=parse_datetime(published, timezone(timedelta(hours=3))),
                 updated_at=parse_datetime(row.get("date_modify")),
                 publication_day_only=isinstance(published, str) and len(published) == 10,
+                country_code="RU",
             )
 
 
@@ -179,8 +182,20 @@ def hh_default_areas() -> tuple[str, ...]:
     return tuple(area.strip() for area in getenv("HH_AREAS", "").split(",") if area.strip())
 
 
+@lru_cache(maxsize=1)
+def _hh_russian_areas(agent: str) -> frozenset[str]:
+    pending = [request_json("https://api.hh.ru/areas/113", headers={"HH-User-Agent": agent})]
+    areas = set()
+    while pending:
+        region = pending.pop()
+        areas.add(region["id"])
+        pending.extend(region["areas"])
+    return frozenset(areas)
+
+
 class HhSource:
     name = "hh"
+    work_formats = {"HYBRID": "hybrid", "ON_SITE": "office", "REMOTE": "remote"}
 
     def fetch(self, request: SearchRequest) -> Iterable[Job]:
         headers = hh_headers()
@@ -188,10 +203,21 @@ class HhSource:
         params = [("per_page", "100"), ("text", " ".join(request.keywords))]
         params.extend(("area", area) for area in dict.fromkeys(areas))
         max_pages = 20
+        russian_areas = None
         for page in range(max_pages):
             payload = self._fetch_page(params + [("page", str(page))], headers)
             for row in payload["items"]:
-                yield self._job(row)
+                job = self._job(row)
+                area_id = (row.get("area") or {}).get("id")
+                if area_id:
+                    if russian_areas is None:
+                        try:
+                            russian_areas = _hh_russian_areas(headers["HH-User-Agent"])
+                        except (URLError, ValueError, KeyError, TypeError):
+                            russian_areas = frozenset()
+                    if area_id == "113" or area_id in russian_areas:
+                        job = replace(job, country_code="RU")
+                yield job
             if page + 1 >= payload.get("pages", 1) or not payload["items"]:
                 break
 
@@ -214,6 +240,10 @@ class HhSource:
         description = ". ".join(filter(None, (_text(snippet.get("requirement")), _text(snippet.get("responsibility")))))
         area = row.get("area") or {}
         schedule = row.get("schedule") or {}
+        formats = row.get("work_format") or []
+        modes = tuple(dict.fromkeys(
+            self.work_formats[item["id"]] for item in formats if item.get("id") in self.work_formats
+        ))
         return Job(
             source=self.name,
             title=_text(row.get("name")),
@@ -221,7 +251,8 @@ class HhSource:
             url=row.get("alternate_url") or "",
             description=description,
             location=_text(area.get("name")),
-            work_mode=detect_work_mode(_text([item.get("name") for item in row.get("work_format") or []]) or _text(schedule.get("name"))),
+            work_mode=next(iter(modes), detect_work_mode(_text([item.get("name") for item in formats]) or _text(schedule.get("name")))),
+            work_modes=modes,
             employment=_text((row.get("employment") or {}).get("name")),
             published_at=parse_datetime(row.get("published_at")),
             application_email=_text((row.get("contacts") or {}).get("email")),

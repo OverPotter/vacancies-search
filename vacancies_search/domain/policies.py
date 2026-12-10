@@ -57,6 +57,12 @@ NON_GEOGRAPHIC_LOCATION = re.compile(
     r"(?:полная|частичная) занятость|full[ -]time|part[ -]time|контракт)",
     re.IGNORECASE,
 )
+RUSSIAN_LOCATION = re.compile(
+    r"\b(?:росси[яию]|рф|russia|russian federation|москва|moscow|санкт[- ]петербург|"
+    r"(?:saint|st\.?) petersburg|спб|новосибирск|екатеринбург|казань|нижний новгород|"
+    r"краснодар|ростов[- ]на[- ]дону|уфа|самара|пермь|красноярск|омск|челябинск)\b",
+    re.IGNORECASE,
+)
 
 
 def geographic_location(job: Job) -> str:
@@ -96,7 +102,7 @@ def matches_location(job: Job, request: SearchRequest) -> bool:
 WORK_PATTERNS = {
     "hybrid": r"\b(?:hybrid|гибрид\w*)\b",
     "remote": r"\b(?:remote(?:ly)?|work from home|удал[её]н\w*|дистанцион\w*)\b",
-    "office": r"\b(?:on[ -]?site|in[ -]office|офис|офисн\w*|работа в офисе)\b",
+    "office": r"\b(?:on[ -]?site|in[ -]office|офис|офисн\w*|(?:в|из) офис[еа])\b",
 }
 
 
@@ -113,6 +119,13 @@ def detect_work_mode(text: str, explicit_remote: bool = False) -> str:
 def matches_request(job: Job, request: SearchRequest) -> bool:
     if request.source_filter and job.source != request.source_filter:
         return False
+    modes = job.work_modes or (job.work_mode,)
+    if "hybrid" in modes or "office" in modes:
+        russian = job.country_code == "RU" or (
+            not job.country_code and (job.source == "trudvsem" or RUSSIAN_LOCATION.search(geographic_location(job)))
+        )
+        if russian:
+            return False
     text = " ".join((job.title, job.description, " ".join(job.tags))).casefold()
     for keyword in request.keywords:
         term = re.escape(keyword.strip().casefold())
@@ -130,7 +143,7 @@ def matches_request(job: Job, request: SearchRequest) -> bool:
         return False
     if not matches_location(job, request):
         return False
-    return request.work_mode == "any" or request.work_mode in (job.work_modes or (job.work_mode,))
+    return request.work_mode == "any" or request.work_mode in modes
 
 
 def publication_age(job: Job, now: datetime) -> Optional[timedelta]:

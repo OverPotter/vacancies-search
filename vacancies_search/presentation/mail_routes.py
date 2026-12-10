@@ -41,6 +41,7 @@ def mail_routes(
     store: SqliteMail, sender: Optional[str], config_error: str,
     batch_search: Callable[[str], SearchResult], contacts: PublicApplications,
     telegram_status: Optional[Callable[[], tuple[bool, str]]] = None,
+    *, alternate: Optional[SqliteMail] = None,
 ) -> APIRouter:
     telegram = store.channel == "telegram"
     router = APIRouter(prefix="/api/telegram" if telegram else "/api/mail",
@@ -126,48 +127,66 @@ def mail_routes(
     def preview_batch(request: Request, response: Response):
         if not telegram:
             require_sender()
+        return preview(request, response, [store])
+
+    def available_stores() -> list[SqliteMail]:
+        candidates = [store] if sender else []
+        if alternate is not None and telegram_status and telegram_status()[0]:
+            candidates.append(alternate)
+        if not candidates:
+            raise HTTPException(503, "Подключите SMTP или Telegram.")
+        return candidates
+
+    def preview(request: Request, response: Response, stores: list[SqliteMail], *, auto=False):
         response.headers["Cache-Control"] = "no-store"
         resume = store.resume_info()
         if not resume:
             raise HTTPException(409, "Сначала загрузите резюме в PDF.")
         result = batch_search(request.url.query)
         blocked = store.blocked_keys()
-        template = store.template()
         drafts = []
         items = []
-        missing_contact = "no_telegram" if telegram else "no_email"
+        missing_contact = "no_contact" if auto else "no_telegram" if telegram else "no_email"
         skipped = {missing_contact: 0, "already_applied": 0, "duplicate_recipient": 0}
-        if telegram:
+        if any(candidate.channel == "telegram" for candidate in stores):
             skipped["caption_too_long"] = 0
-        blocked_recipients = store.blocked_recipients()
+        channels = [(candidate.channel, candidate.template(), candidate.blocked_recipients()) for candidate in stores]
         inspected = contacts.resolve([job for job in result.jobs if job.key not in blocked])
         scan = {key: sum(item.status == key for item in inspected.values())
                 for key in ("checked", "pending", "unavailable")}
-        scan["found"] = sum(bool(item.telegram_url if telegram else item.email) and item.status == "checked"
-                            for item in inspected.values())
+        scan["found"] = sum(
+            item.status == "checked" and any(item.telegram_url if channel == "telegram" else item.email
+                                              for channel, _, _ in channels)
+            for item in inspected.values()
+        )
         for job in result.jobs:
             if job.key in blocked:
                 skipped["already_applied"] += 1
                 continue
             options = inspected[job.key]
-            handle = telegram_username(options.telegram_url) if telegram else ""
-            recipient = f"@{handle}" if handle else "" if telegram else options.email
-            if not recipient:
-                skipped[missing_contact] += 1
-                continue
-            if recipient.casefold() in blocked_recipients:
-                skipped["duplicate_recipient"] += 1
-                continue
-            subject, body = render_template(template, job)
-            if telegram and not valid_telegram_caption(body):
-                skipped["caption_too_long"] += 1
-                continue
-            blocked_recipients.add(recipient.casefold())
-            vacancy = Job(job.source, job.title, job.company, job.url)
-            drafts.append(MailDraft(vacancy, recipient, subject, body))
-            items.append({"title": job.title, "company": job.company, "url": job.url,
-                          "recipient": recipient, "subject": subject, "body": body})
-        identifier = store.save_preview(drafts, resume["id"], datetime.now(timezone.utc)) if drafts else None
+            handle = telegram_username(options.telegram_url)
+            skip = missing_contact
+            for channel, template, recipients in channels:
+                is_telegram = channel == "telegram"
+                recipient = (f"@{handle}" if handle else "") if is_telegram else options.email
+                if not recipient:
+                    continue
+                if recipient.casefold() in recipients:
+                    skip = "duplicate_recipient"
+                    continue
+                subject, body = render_template(template, job)
+                if is_telegram and not valid_telegram_caption(body):
+                    skip = "caption_too_long"
+                    continue
+                recipients.add(recipient.casefold())
+                vacancy = Job(job.source, job.title, job.company, job.url)
+                drafts.append(MailDraft(vacancy, recipient, subject, body, channel))
+                items.append({"title": job.title, "company": job.company, "url": job.url,
+                              "recipient": recipient, "subject": subject, "body": body, "channel": channel})
+                break
+            else:
+                skipped[skip] += 1
+        identifier = store.save_preview(drafts, resume["id"], datetime.now(timezone.utc), auto=auto) if drafts else None
         return {"id": identifier, "items": items, "resume": resume, "skipped": skipped, "scan": scan,
                 "fetched_at": result.fetched_at.isoformat(),
                 "failed_sources": list(result.source_errors)}
@@ -175,11 +194,23 @@ def mail_routes(
     @router.post("/batch/{identifier}/confirm", status_code=201)
     def confirm_batch(identifier: str):
         require_sender()
+        return confirm(identifier)
+
+    def confirm(identifier: str, available_channels: Optional[set[str]] = None):
         try:
-            queued, skipped = store.enqueue_preview(identifier, datetime.now(timezone.utc))
+            queued, skipped = store.enqueue_preview(identifier, datetime.now(timezone.utc), available_channels=available_channels)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
         return {"queued": queued, "skipped": skipped}
+
+    if alternate is not None:
+        @router.post("/batch/auto/preview")
+        def preview_auto_batch(request: Request, response: Response):
+            return preview(request, response, available_stores(), auto=True)
+
+        @router.post("/batch/auto/{identifier}/confirm", status_code=201)
+        def confirm_auto_batch(identifier: str):
+            return confirm(identifier, {candidate.channel for candidate in available_stores()})
 
     @router.delete("/{identifier}", status_code=204)
     def cancel(identifier: str) -> Response:

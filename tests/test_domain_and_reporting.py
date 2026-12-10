@@ -101,6 +101,16 @@ class SearchTests(unittest.TestCase):
     def test_hybrid_takes_precedence_over_a_remote_mention(self):
         self.assertEqual(detect_work_mode("Hybrid, three days remote"), "hybrid")
 
+    def test_russian_vacancies_allow_only_remote_and_unspecified_format(self):
+        unknown = replace(BASE_JOB, location="Москва", work_mode="unknown")
+        remote = replace(BASE_JOB, location="Казань", url="https://example.test/remote")
+        office = replace(BASE_JOB, location="Курган", country_code="RU", work_mode="office", url="https://example.test/office")
+        mixed = replace(BASE_JOB, location="Россия", work_modes=("remote", "hybrid"), url="https://example.test/mixed")
+        belarus = replace(BASE_JOB, location="Минск", work_mode="office", url="https://example.test/belarus")
+        jobs = [unknown, remote, office, mixed, belarus]
+        self.assertEqual(self.search(jobs).jobs, [unknown, remote, belarus])
+        self.assertEqual(self.search(jobs, work_mode="remote").jobs, [remote])
+
     def test_canonical_url_deduplication_preserves_listing_id(self):
         jobs = [
             replace(BASE_JOB, url="https://example.test/job?gh_jid=1&utm_source=feed"),

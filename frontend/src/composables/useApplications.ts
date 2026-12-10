@@ -1,4 +1,4 @@
-import { computed, onMounted, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 import type { Application, Channel } from '../applications'
 import type { Vacancy } from '../search'
 
@@ -16,17 +16,20 @@ export function useApplications() {
     return groups
   })
 
-  async function load() {
-    loading.value = true
-    error.value = ''
+  async function load(quiet = false) {
+    if (!quiet) {
+      loading.value = true
+      error.value = ''
+    }
     try {
       const response = await fetch('/api/applications')
       if (!response.ok) throw new Error()
       items.value = await response.json()
+      error.value = ''
     } catch {
-      error.value = 'Не удалось загрузить журнал откликов.'
+      if (!quiet) error.value = 'Не удалось загрузить журнал откликов.'
     } finally {
-      loading.value = false
+      if (!quiet) loading.value = false
     }
   }
 
@@ -48,7 +51,12 @@ export function useApplications() {
     items.value = items.value.filter(item => item.id !== id)
   }
 
-  onMounted(() => { void load() })
+  const refreshOnFocus = () => { if (!loading.value) void load(true) }
+  onMounted(() => {
+    void load()
+    window.addEventListener('focus', refreshOnFocus)
+  })
+  onUnmounted(() => window.removeEventListener('focus', refreshOnFocus))
 
   return { items, byVacancy, loading, error, load, record, remove }
 }

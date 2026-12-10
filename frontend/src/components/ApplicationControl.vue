@@ -25,10 +25,11 @@ const telegram = computed(() => props.job.telegram_url || options.value?.telegra
 const provider = computed(() => options.value?.provider || props.job.apply_provider)
 const hhCommand = computed(() => {
   if (props.job.source !== 'hh') return ''
-  const vacancy = props.job.url.match(/^https:\/\/(?:www\.)?(hh\.ru|rabota\.by)(\/vacancy\/[0-9]+)\/?(?:[?#]|$)/)
+  const vacancy = props.job.url.match(/^https:\/\/(?:www\.)?(hh\.ru|rabota\.by)\/vacancy\/[0-9]+\/?(?:[?#]|$)/)
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
   return vacancy && {
     login: `vacancies-search hh-login --site ${vacancy[1]}`,
-    send: `vacancies-search apply 'https://${vacancy[1]}${vacancy[2]}' --send`,
+    send: `vacancies-search apply ${quote(props.job.url)} --send --dashboard ${quote(window.location.origin)}`,
   }
 })
 const compose = () => emit('compose', {
@@ -36,6 +37,7 @@ const compose = () => emit('compose', {
   telegram_url: telegram.value || '',
 })
 const choices = computed(() => (Object.keys(channelLabels) as Channel[])
+  .filter(channel => channel !== 'hh' || props.job.source === 'hh')
   .filter(channel => !props.entries?.some(item => item.channel === channel)))
 
 async function open() {
@@ -105,7 +107,7 @@ async function toggleOptions() {
       <p v-else-if="['greenhouse', 'lever'].includes(provider)">Для автозаполнения формы используйте <code>vacancies-search apply-form</code>.</p>
       <details v-if="hhCommand">
         <summary>Отклик из терминала</summary>
-        <p>Первый вход: <code>{{ hhCommand.login }}</code></p>
+        <p>Первый вход: <code>{{ hhCommand.login }}</code>. После подтверждения отклик появится в журнале.</p>
         <code>{{ hhCommand.send }}</code>
       </details>
       <p v-if="options?.email">{{ options.email }}</p>

@@ -12,6 +12,7 @@ class ApplicationInput(BaseModel):
     company: str = Field(default="", max_length=500)
     source: str = Field(default="", max_length=255)
     channel: ApplicationChannel
+    automatic: bool = False
 
 
 def application_routes(store: SqliteApplications) -> APIRouter:
@@ -25,7 +26,7 @@ def application_routes(store: SqliteApplications) -> APIRouter:
     @router.put("")
     def record_application(data: ApplicationInput) -> Application:
         try:
-            return store.record(Job(data.source, data.title, data.company, data.url.strip()), data.channel)
+            return store.record(Job(data.source, data.title, data.company, data.url.strip()), data.channel, data.automatic)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 

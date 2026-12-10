@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 
-ApplicationChannel = Literal["email", "telegram", "site", "other"]
+ApplicationChannel = Literal["email", "telegram", "site", "hh", "other"]
 
 
 @dataclass(frozen=True)
@@ -15,3 +15,4 @@ class Application:
     source: str
     channel: ApplicationChannel
     recorded_at: str
+    automatic: bool = False

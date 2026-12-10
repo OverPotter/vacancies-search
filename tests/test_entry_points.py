@@ -1,9 +1,11 @@
 from dataclasses import replace
+import json
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -119,6 +121,25 @@ class EntryPointTests(TestCase):
             422,
         )
         self.assertEqual(self.client.get("/api/applications").json(), [])
+
+    def test_confirmed_hh_cli_preserves_dashboard_vacancy_key(self):
+        from vacancies_search.presentation.cli import main
+
+        url = "https://hh.ru/vacancy/123?tech_source=api"
+        vacancy = replace(BASE_JOB, source="hh", url=url)
+        with patch("vacancies_search.presentation.hh_browser.send_application", return_value=(vacancy, True)), patch(
+            "vacancies_search.presentation.cli.urlopen",
+        ) as send:
+            send.return_value.__enter__.return_value.status = 200
+            self.assertEqual(main(["apply", url, "--send", "--dashboard", "http://127.0.0.1:32780"]), 0)
+        request = send.call_args.args[0]
+        self.assertEqual(request.method, "PUT")
+        self.assertEqual(request.full_url, "http://127.0.0.1:32780/api/applications")
+        response = self.client.put("/api/applications", json=json.loads(request.data)).raise_for_status().json()
+        self.assertEqual(response["vacancy_key"], vacancy.key)
+        self.assertEqual((response["channel"], response["automatic"]), ("hh", True))
+        manual = self.client.put("/api/applications", json={**json.loads(request.data), "automatic": False})
+        self.assertEqual(manual.json(), response)
 
     def test_invalid_queries_and_total_failure(self):
         for query in ("age=year", "limit=-1", "source=nonexistent", "rss=https://example.test", "age=7d&age=3d", "page=0"):

@@ -177,7 +177,10 @@ def create_app(
             raise HTTPException(503, "Источники не ответили. Повторите поиск позже.")
         return snapshot.select(replace(request, limit=None), datetime.now(timezone.utc))
 
-    app.include_router(mail_routes(outgoing, smtp.sender if smtp else None, config_error, batch_search, contacts))
+    app.include_router(mail_routes(
+        outgoing, smtp.sender if smtp else None, config_error, batch_search, contacts,
+        telegram_status, alternate=telegram_outgoing,
+    ))
     app.include_router(mail_routes(telegram_outgoing, None, "", batch_search, contacts, telegram_status))
 
     app.include_router(telegram_auth_routes(telegram))

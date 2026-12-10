@@ -61,7 +61,7 @@ async function remove(item: Application) {
             <p>{{ [entries[0].company, sourceLabel(entries[0].source)].filter(Boolean).join(' · ') }}</p>
             <ul class="journal-entries">
               <li v-for="item in entries" :key="item.id">
-                <span>{{ channelLabels[item.channel] }}</span>
+                <span>{{ channelLabels[item.channel] }}{{ item.automatic ? ' · Автоотклик' : '' }}</span>
                 <time :datetime="item.recorded_at">{{ formatDate(item.recorded_at, true) }}</time>
                 <button type="button" class="text-button" :disabled="removing !== null"
                   :aria-label="'Удалить запись: ' + item.title + ', ' + channelLabels[item.channel]"

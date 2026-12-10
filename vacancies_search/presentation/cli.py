@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import webbrowser
+from os import getenv
 from pathlib import Path
 from typing import Optional, Sequence
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from vacancies_search.application.search import SearchService
 from vacancies_search.domain.apply import application_provider
@@ -84,7 +88,23 @@ def hh_apply_command(args: argparse.Namespace) -> int:
 
     vacancy_site(args.url)
     if args.send:
-        send_application(args.url)
+        journal = urlsplit(args.dashboard)
+        if (journal.scheme != "http" or journal.hostname not in {"localhost", "127.0.0.1", "::1"}
+                or journal.username is not None or journal.path not in ("", "/") or journal.query or journal.fragment):
+            raise ValueError("--dashboard принимает локальный адрес дашборда, например http://127.0.0.1:32780")
+        endpoint = journal._replace(path="/api/applications").geturl()
+        job, automatic = send_application(args.url)
+        request = Request(endpoint, method="PUT", headers={"Content-Type": "application/json"}, data=json.dumps({
+            "url": job.url, "title": job.title, "company": job.company, "source": "hh",
+            "channel": "hh", "automatic": automatic,
+        }).encode())
+        try:
+            with urlopen(request, timeout=5) as response:
+                if response.status != 200:
+                    raise OSError("Журнал вернул неожиданный ответ.")
+        except OSError as error:
+            raise OSError("HH подтвердил отклик, но журнал недоступен. Запустите дашборд и повторите команду для записи.") from error
+        print("Отклик записан в журнал дашборда.")
     elif not webbrowser.open(args.url):
         raise OSError("Не удалось открыть браузер.")
     return 0
@@ -184,6 +204,8 @@ def build_parser() -> argparse.ArgumentParser:
     hh_apply = subparsers.add_parser("apply", help="Открыть вакансию HH или отправить выбранный отклик")
     hh_apply.add_argument("url", help="Ссылка на вакансию hh.ru или rabota.by")
     hh_apply.add_argument("--send", action="store_true", help="Отправить один отклик с резюме по умолчанию")
+    hh_apply.add_argument("--dashboard", default=f"http://127.0.0.1:{getenv('VACANCIES_PORT', '32780')}",
+                          help="Локальный адрес журнала откликов")
     hh_apply.set_defaults(handler=hh_apply_command)
     apply_form = subparsers.add_parser(
         "apply-form", help="Открыть и заполнить публичную форму отклика",

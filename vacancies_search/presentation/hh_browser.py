@@ -5,6 +5,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from vacancies_search.domain.models import Job
+
 
 SITES = ("hh.ru", "rabota.by")
 PROFILE = Path.home() / ".vacancies-search" / "hh-browser"
@@ -68,7 +70,7 @@ def vacancy_site(url: str) -> str:
     return site
 
 
-def send_application(url):
+def send_application(url: str) -> tuple[Job, bool]:
     site = vacancy_site(url)
     with browser_page(site, headless=True) as page:
         from playwright.sync_api import Error, TimeoutError
@@ -77,6 +79,13 @@ def send_application(url):
         if (urlsplit(page.url).hostname or "").removeprefix("www.") != site:
             raise ValueError("Сайт перенаправил на другой домен. Проверьте вакансию в браузере.")
 
+        title = page.locator('[data-qa="vacancy-title"]').first
+        company = page.locator('[data-qa="vacancy-company-name"]').first
+        job = Job(
+            "hh", (" ".join(title.inner_text().split()) if title.count() else "")[:500]
+            or f"Вакансия HH №{urlsplit(url).path.strip('/').split('/')[-1]}",
+            (" ".join(company.inner_text().split()) if company.count() else "")[:500], url,
+        )
         applied = page.get_by_text(APPLIED).filter(visible=True)
         apply_button = page.locator('[data-qa="vacancy-response-link-top"]').filter(visible=True)
         signed_out = page.locator('[data-qa~="mainmenu_loginButton"]').filter(visible=True)
@@ -88,7 +97,7 @@ def send_application(url):
             raise ValueError("Кнопка отклика недоступна. Проверьте вакансию на сайте HH.") from error
         if applied.first.is_visible():
             print("На эту вакансию уже есть отклик.")
-            return
+            return job, False
 
         try:
             apply_button.click()
@@ -101,3 +110,4 @@ def send_application(url):
         except Error as error:
             raise OSError(UNCONFIRMED) from error
     print("Сайт подтвердил отклик.")
+    return job, True

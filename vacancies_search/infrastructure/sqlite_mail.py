@@ -152,22 +152,24 @@ class SqliteMail:
             """, (self.channel,))
             return {row[0].casefold() for row in rows}
 
-    def save_preview(self, drafts: list[MailDraft], resume_id: int, now: datetime) -> str:
+    def save_preview(self, drafts: list[MailDraft], resume_id: int, now: datetime, *, auto: bool = False) -> str:
         identifier = uuid4().hex
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM mail_batch_previews WHERE expires_at <= ?", (now.isoformat(),))
             db.execute(
                 "INSERT INTO mail_batch_previews (id, resume_id, expires_at, payload, channel) VALUES (?, ?, ?, ?, ?)",
                 (identifier, resume_id, (now + timedelta(minutes=15)).isoformat(),
-                 json.dumps([asdict(draft) for draft in drafts], ensure_ascii=False), self.channel),
+                 json.dumps([asdict(draft) for draft in drafts], ensure_ascii=False), "auto" if auto else self.channel),
             )
         return identifier
 
-    def enqueue_preview(self, identifier: str, now: datetime) -> tuple[int, int]:
+    def enqueue_preview(
+        self, identifier: str, now: datetime, *, available_channels: Optional[set[str]] = None,
+    ) -> tuple[int, int]:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM mail_batch_previews WHERE id = ? AND channel = ?",
-                             (identifier, self.channel)).fetchone()
+                             (identifier, "auto" if available_channels is not None else self.channel)).fetchone()
             resume = self._resume_info(db)
             if not row or row["expires_at"] <= now.isoformat():
                 raise ValueError("Предпросмотр устарел. Сформируйте список заново.")
@@ -175,6 +177,8 @@ class SqliteMail:
                 raise ValueError("Резюме изменилось. Сформируйте список заново.")
             blocked = self._blocked_keys(db)
             drafts = json.loads(row["payload"])
+            if available_channels is not None and any(fields.get("channel") not in available_channels for fields in drafts):
+                raise ValueError("Канал отправки отключился. Сформируйте список заново.")
             queued = 0
             for fields in drafts:
                 job = Job(**fields.pop("job"))
@@ -200,6 +204,7 @@ class SqliteMail:
     ) -> Optional[str]:
         identifier = uuid4().hex
         job = draft.job
+        channel = draft.channel or self.channel
         cursor = db.execute("""
                 INSERT INTO outgoing_mail (
                     id, vacancy_key, url, title, company, source, recipient,
@@ -216,7 +221,7 @@ class SqliteMail:
             """, (
                 identifier, job.key, job.url, job.title, job.company, job.source, draft.recipient,
                 draft.subject, draft.body, when.isoformat(), datetime.now(timezone.utc).isoformat(),
-                self.channel, self.channel, draft.recipient, self.channel, job.key,
+                channel, channel, draft.recipient, channel, job.key,
             ))
         if not cursor.rowcount:
             return None
@@ -239,6 +244,13 @@ class SqliteMail:
                 WHERE status = 'sending' AND updated_at < ? AND channel = ?
             """, (timestamp, "Отправка прервалась. Проверьте историю отправителя.",
                   (now - timedelta(minutes=10)).isoformat(), self.channel))
+            db.execute("""
+                UPDATE outgoing_mail AS queued SET status = 'cancelled', updated_at = ?, error = ?
+                WHERE queued.status = 'queued' AND queued.channel = ? AND EXISTS (
+                    SELECT 1 FROM vacancy_applications AS applied
+                    WHERE applied.vacancy_key = queued.vacancy_key AND applied.channel = 'hh'
+                )
+            """, (timestamp, "На вакансию уже есть отклик через HeadHunter.", self.channel))
             db.execute("""
                 UPDATE outgoing_mail AS queued SET status = 'cancelled', updated_at = ?, error = ?
                 WHERE queued.status = 'queued' AND queued.channel = ? AND EXISTS (
@@ -273,7 +285,7 @@ class SqliteMail:
                 UPDATE outgoing_mail SET status = ?, updated_at = ?, error = ? WHERE id = ?
             """, (status, datetime.now(timezone.utc).isoformat(), error, mail.id))
             if status == "sent":
-                record_application(db, Job(mail.source, mail.title, mail.company, mail.url), self.channel)
+                record_application(db, Job(mail.source, mail.title, mail.company, mail.url), self.channel, automatic=True)
 
     def bind_telegram_recipient(self, mail: QueuedMail, user_id: int) -> bool:
         with closing(self._connect()) as db, db:

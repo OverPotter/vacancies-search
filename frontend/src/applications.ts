@@ -2,6 +2,7 @@ export const channelLabels = {
   email: 'Почта',
   telegram: 'Telegram',
   site: 'Сайт',
+  hh: 'HeadHunter',
   other: 'Другое',
 }
 
@@ -16,4 +17,5 @@ export interface Application {
   source: string
   channel: Channel
   recorded_at: string
+  automatic: boolean
 }

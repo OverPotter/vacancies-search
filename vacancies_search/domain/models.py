@@ -32,6 +32,7 @@ class Job:
     work_modes: tuple[str, ...] = ()
     application_email: str = ""
     apply_url: str = ""
+    country_code: str = ""
 
     @property
     def key(self) -> str:

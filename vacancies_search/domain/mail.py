@@ -70,6 +70,7 @@ class MailDraft:
     recipient: str
     subject: str
     body: str
+    channel: str = ""
 
 
 def is_email_address(value: str) -> bool:

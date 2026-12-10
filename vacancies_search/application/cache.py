@@ -49,7 +49,7 @@ class CachedSearch:
         names = [source.name for source in sources]
         scope = [5, [term.casefold() for term in keywords], names, self.scope]
         if "hh" in names:
-            scope.append(sorted(set(request.hh_areas)))
+            scope.append([2, sorted(set(request.hh_areas))])
         key = json.dumps(scope)
         started = self.clock()
         with self.locks[hash(key) % len(self.locks)]:

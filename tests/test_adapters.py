@@ -83,6 +83,19 @@ class AdapterTests(TestCase):
         self.assertEqual(parse_qs(urlsplit(second.full_url).query)["page"], ["1"])
         self.assertEqual([job.title for job in jobs], ["Python A", "Python B"])
 
+    def test_hh_reads_area_country_and_all_explicit_work_formats(self):
+        vacancy = {
+            "name": "Python Developer", "alternate_url": "https://hh.ru/vacancy/1",
+            "area": {"id": "9001", "name": "Курган"},
+            "work_format": [{"id": "REMOTE"}, {"id": "ON_SITE"}],
+        }
+        with patch.dict(environ, {"HH_ACCESS_TOKEN": "fake-token"}), patch(
+            "vacancies_search.infrastructure.job_boards.request_json", return_value={"items": [vacancy]},
+        ), patch("vacancies_search.infrastructure.job_boards._hh_russian_areas", return_value={"9001"}):
+            job, = HhSource().fetch(SearchRequest())
+        self.assertEqual(job.work_modes, ("remote", "office"))
+        self.assertEqual(job.country_code, "RU")
+
     def test_russian_calendar_date_is_labelled_day_only(self):
         payload = {"results": {"vacancies": [{"vacancy": {
             "job-name": "Python-разработчик", "vac_url": "https://example.test/job",

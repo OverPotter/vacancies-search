@@ -13,12 +13,15 @@ from fastapi.testclient import TestClient
 
 from vacancies_search.application.mail_worker import deliver_next
 from vacancies_search.application.search import VacancySnapshot
+from vacancies_search.domain.apply import ApplyOptions
 from vacancies_search.domain.mail import DeliveryError, published_recipient
 from vacancies_search.domain.models import Job
 from vacancies_search.infrastructure.normalization import clean_text
 from vacancies_search.infrastructure.sqlite_applications import SqliteApplications
 from vacancies_search.infrastructure.sqlite_mail import SqliteMail
 from vacancies_search.infrastructure.smtp_delivery import SmtpSettings
+from vacancies_search.infrastructure.sqlite_apply import PublicApplications
+from vacancies_search.infrastructure.telegram_account import TelegramAccount
 from vacancies_search.presentation.http_api import create_app
 
 
@@ -54,6 +57,7 @@ class MailTests(TestCase):
         self.assertFalse(self.store.cancel(identifier))
         self.assertEqual(self.store.list()[0]["status"], "sent")
         self.assertEqual(self.applications.list()[0].channel, "email")
+        self.assertTrue(self.applications.list()[0].automatic)
 
         cancelled = self.store.enqueue(JOB, "other@example.test", "Subject", "Body", future)
         self.assertTrue(self.store.cancel(cancelled))
@@ -181,6 +185,41 @@ class MailTests(TestCase):
         self.assertEqual(published_recipient(replace(
             job, description="Send your CV: hr@example.test\nApply: dev@example.test",
         )), "")
+
+    def test_auto_batch_prefers_email_falls_back_to_telegram_and_journals_both(self):
+        emailed = replace(JOB, published_at=self.now)
+        telegram = replace(emailed, url="https://example.test/telegram")
+        prior = replace(emailed, url="https://example.test/already")
+        snapshot = VacancySnapshot([emailed, telegram, prior], {}, ("habr",), self.now)
+        contacts = {
+            emailed.key: ApplyOptions(email="one@example.test", telegram_url="https://t.me/recruiter1"),
+            telegram.key: ApplyOptions(email="one@example.test", telegram_url="https://t.me/recruiter2"),
+        }
+        self.applications.record(prior, "hh")
+        self.store.save_resume("resume.pdf", PDF)
+        with patch.object(SmtpSettings, "from_env", return_value=SETTINGS), patch.object(
+            TelegramAccount, "status", return_value=(True, ""),
+        ), patch.object(PublicApplications, "resolve", return_value=contacts), patch(
+            "vacancies_search.application.search.SearchService.collect", return_value=snapshot,
+        ):
+            client = TestClient(create_app(self.db), base_url="http://localhost")
+            self.addCleanup(client.close)
+            preview = client.post("/api/mail/batch/auto/preview?source=habr&age=24h").raise_for_status().json()
+            self.assertEqual([(item["url"], item["channel"]) for item in preview["items"]],
+                             [(emailed.url, "email"), (telegram.url, "telegram")])
+            self.assertEqual(preview["skipped"]["already_applied"], 1)
+            self.assertEqual(self.store.list(), [])
+            confirm = f"/api/mail/batch/auto/{preview['id']}/confirm"
+            with patch.object(TelegramAccount, "status", return_value=(False, "")):
+                self.assertEqual(client.post(confirm).status_code, 409)
+            self.assertEqual(client.post(confirm).raise_for_status().json(), {"queued": 2, "skipped": 0})
+            self.assertEqual(client.post(confirm).status_code, 409)
+            accepted = []
+            self.assertTrue(deliver_next(self.store, accepted.append))
+            self.assertTrue(deliver_next(SqliteMail(self.db, "telegram"), accepted.append))
+            journal = client.get("/api/applications").raise_for_status().json()
+        self.assertEqual([(item["channel"], item["automatic"]) for item in journal],
+                         [("telegram", True), ("email", True), ("hh", False)])
 
     def test_resume_upload_rejects_invalid_files(self):
         with TestClient(create_app(self.db), base_url="http://localhost") as client:
