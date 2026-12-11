@@ -138,12 +138,14 @@ onUnmounted(() => {
     <h3 id="hh-batch-title">Отклики на вакансии HH</h3>
     <p>Вакансии со всех страниц поиска. Используется резюме по умолчанию в аккаунте HH.</p>
     <label>Период публикации
-      <select v-model="period" :disabled="active || starting">
-        <option value="24h">Последние 24 часа</option>
-        <option value="3d">Последние 3 дня</option>
-        <option value="7d">Последние 7 дней</option>
-        <option value="all">За всё время</option>
-      </select>
+      <span class="select-control">
+        <select v-model="period" :disabled="active || starting">
+          <option value="24h">Последние 24 часа</option>
+          <option value="3d">Последние 3 дня</option>
+          <option value="7d">Последние 7 дней</option>
+          <option value="all">За всё время</option>
+        </select>
+      </span>
     </label>
     <p v-if="preparing" role="status">Готовим список вакансий…</p>
     <p v-else-if="!props.query && !props.searchBusy">Сначала выполните поиск вакансий.</p>

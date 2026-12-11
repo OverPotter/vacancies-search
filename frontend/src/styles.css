@@ -305,7 +305,7 @@ h2 { font-size: 17px; font-weight: 730; letter-spacing: -.025em; }
 .mail-form { padding: 18px; display: grid; gap: 12px; max-width: 720px; }
 .mail-form h3 { font-size: 15px; }
 .mail-form p, .mail-form small { color: var(--muted); font-size: 12px; line-height: 1.5; }
-.mail-form label input, .mail-form textarea, .mail-form select { margin-top: 5px; }
+.mail-form label input, .mail-form textarea, .mail-form .select-control { margin-top: 5px; }
 .mail-form small { display: block; }
 .mail-form textarea {
   display: block; width: 100%; padding: 9px; border: 1px solid var(--field-line); border-radius: 8px;
@@ -317,7 +317,7 @@ h2 { font-size: 17px; font-weight: 730; letter-spacing: -.025em; }
 .mail-preview p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .mail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mail-batch { max-width: none; }
-.mail-batch select { display: block; max-width: 240px; }
+.mail-batch .select-control { max-width: 240px; }
 .mail-batch-preview { display: grid; gap: 8px; justify-items: start; }
 .batch-recipients {
   width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 8px;

@@ -405,11 +405,13 @@ async function cancel(id: string, target: DeliveryChannel) {
       <h3>{{ job ? job.title : 'Шаблон сопроводительного письма' }}</h3>
       <p v-if="editingTemplate">Подстановки в шаблоне <code v-text="'{vacancy}'" /> — вакансия, <code v-text="'{company}'" /> — компания.</p>
       <label>Канал отправки
-        <select :value="channel" :disabled="working"
-          @change="selectChannel(($event.target as HTMLSelectElement).value as DeliveryChannel)">
-          <option value="mail">Почта</option>
-          <option value="telegram">Telegram</option>
-        </select>
+        <span class="select-control">
+          <select :value="channel" :disabled="working"
+            @change="selectChannel(($event.target as HTMLSelectElement).value as DeliveryChannel)">
+            <option value="mail">Почта</option>
+            <option value="telegram">Telegram</option>
+          </select>
+        </span>
       </label>
       <label v-if="job">
         Получатель
@@ -445,11 +447,13 @@ async function cancel(id: string, target: DeliveryChannel) {
       <p>Действуют фильтры последнего поиска. В список попадут вакансии со всех страниц за выбранный период.</p>
       <label>
         Период публикации
-        <select v-model="period" :disabled="working">
-          <option value="24h">Последние 24 часа</option>
-          <option value="3d">Последние 3 дня</option>
-          <option value="7d">Последние 7 дней</option>
-        </select>
+        <span class="select-control">
+          <select v-model="period" :disabled="working">
+            <option value="24h">Последние 24 часа</option>
+            <option value="3d">Последние 3 дня</option>
+            <option value="7d">Последние 7 дней</option>
+          </select>
+        </span>
       </label>
       <p v-if="!resume">Загрузите PDF, чтобы подготовить рассылку.</p>
       <p v-else-if="!query && !searchBusy">Выполните поиск вакансий, чтобы подготовить рассылку.</p>
