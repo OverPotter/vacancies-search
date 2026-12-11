@@ -26,7 +26,7 @@ class HhQueue:
     def _expire(self, db, now):
         db.execute("""
             UPDATE hh_queue SET state = 'failed', error = 'Связь с браузером прервалась. Проверьте уже отправленные отклики.'
-            WHERE state IN ('queued', 'running') AND updated < ?
+            WHERE state IN ('queued', 'running', 'verification') AND updated < ?
         """, ((now - timedelta(minutes=7)).isoformat(),))
 
     def start(self, kind, payload, identifier=None):
@@ -38,7 +38,7 @@ class HhQueue:
                 row = db.execute("SELECT id FROM hh_queue WHERE id = ?", (identifier,)).fetchone()
                 if row:
                     return row["id"]
-            if db.execute("SELECT 1 FROM hh_queue WHERE state IN ('queued', 'running')").fetchone():
+            if db.execute("SELECT 1 FROM hh_queue WHERE state IN ('queued', 'running', 'verification')").fetchone():
                 raise ValueError("Дождитесь завершения текущего действия HH.")
             identifier = identifier or uuid4().hex
             db.execute("INSERT INTO hh_queue (id,kind,payload,state,updated) VALUES (?, ?, ?, 'queued', ?)",
@@ -74,6 +74,6 @@ class HhQueue:
         with closing(self.connect()) as db, db:
             result = db.execute("""
                 UPDATE hh_queue SET state = ?, sent = ?, skipped = ?, processed = ?, error = ?, updated = ?
-                WHERE id = ? AND state = 'running' AND processed <= ?
+                WHERE id = ? AND state IN ('running', 'verification') AND processed <= ?
             """, (state, sent, skipped, processed, error, datetime.now(timezone.utc).isoformat(), identifier, processed))
             return bool(result.rowcount)

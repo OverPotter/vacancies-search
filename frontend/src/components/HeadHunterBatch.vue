@@ -12,7 +12,7 @@ interface Preview {
 interface Task {
   id: string
   kind: 'send' | 'connect'
-  state: 'queued' | 'running' | 'done' | 'failed'
+  state: 'queued' | 'running' | 'verification' | 'done' | 'failed'
   sent: number
   skipped: number
   processed: number
@@ -33,7 +33,7 @@ const starting = shallowRef(false)
 const previewError = shallowRef('')
 const actionError = shallowRef('')
 const submittedId = shallowRef('')
-const active = computed(() => task.value?.state === 'queued' || task.value?.state === 'running')
+const active = computed(() => task.value?.state === 'queued' || task.value?.state === 'running' || task.value?.state === 'verification')
 const sites = computed(() => [...new Set(preview.value?.items.map(item => new URL(item.url).hostname.replace(/^www\./, '')))])
 const previewQuery = computed(() => {
   if (!props.query) return ''
@@ -92,7 +92,7 @@ async function refreshStatus() {
     const previous = task.value
     task.value = result.task
     if (previous && result.task?.kind === 'send' && result.task.id === previous.id &&
-        (previous.state === 'queued' || previous.state === 'running') &&
+        (previous.state === 'queued' || previous.state === 'running' || previous.state === 'verification') &&
         (result.task.state === 'done' || result.task.state === 'failed') && result.task.processed > 0) emit('sent')
     if (result.task?.kind === 'send' && result.task.state === 'failed' && result.task.id === preview.value?.id &&
         (previous?.id !== result.task.id || previous.state !== 'failed')) void prepare()
@@ -178,7 +178,10 @@ onUnmounted(() => {
       Вход в HH подтверждён. Оставьте окно Chromium открытым до завершения отправки.
     </p>
     <p v-else-if="task?.kind === 'send'" role="status">
-      {{ active ? 'Отправляем отклики.' : task.state === 'done' ? 'Отправка завершена.' : 'Отправка остановлена.' }}
+      <template v-if="task.state === 'verification'">
+        Ждём проверку HH. Пройдите CAPTCHA в открытом Chromium. Отправка продолжится после ответа сайта.
+      </template>
+      <template v-else>{{ active ? 'Отправляем отклики.' : task.state === 'done' ? 'Отправка завершена.' : 'Отправка остановлена.' }}</template>
       Обработано: {{ task.processed }} из {{ task.total }}. Отправлено: {{ task.sent }}. Пропущено: {{ task.skipped }}.
     </p>
   </section>

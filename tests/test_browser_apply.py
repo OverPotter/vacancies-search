@@ -58,12 +58,20 @@ class BrowserApplyTests(TestCase):
                         Откликнуться
                     </button>
                     <button data-qa="vacancy-response-link-top">Откликнуться</button>
-                    <form hidden onsubmit="event.preventDefault(); fetch('/applicant/vacancy_response/popup', {
-                        method: 'POST', body: new URLSearchParams(new FormData(this))
-                    }).then(() => document.getElementById('sent').hidden = false)">
+                    <form hidden onsubmit="event.preventDefault(); document.getElementById('check').hidden = false">
                         <textarea name="letter" data-qa="vacancy-response-popup-form-letter-input"></textarea>
                         <button data-qa="vacancy-response-submit-popup">Отправить</button>
                     </form>
+                    <div hidden id="check" data-qa="captcha-fixture">
+                        <button onclick="
+                            fetch('/applicant/vacancy_response/popup', {
+                                method: 'POST', body: new URLSearchParams(new FormData(document.querySelector('form')))
+                            }).then(() => {
+                                document.getElementById('sent').hidden = false;
+                                document.getElementById('check').hidden = true;
+                            })
+                        ">Завершить тестовую проверку</button>
+                    </div>
                     <p hidden id="sent">Вы откликнулись</p>
                 """)
 
@@ -75,10 +83,19 @@ class BrowserApplyTests(TestCase):
                     login_page.context.route("https://hh.ru/**", respond)
                     connect_account(login_page, "hh.ru")
                 with page_for("hh.ru") as vacancy_page:
-                    job, sent = submit_application(vacancy_page, "https://hh.ru/vacancy/123", letter="Отклик на «{vacancy}»")
+                    verification = []
+
+                    def complete_fixture(waiting):
+                        verification.append(waiting)
+                        if waiting:
+                            vacancy_page.get_by_role("button", name="Завершить тестовую проверку").click()
+
+                    job, sent = submit_application(vacancy_page, "https://hh.ru/vacancy/123",
+                                                   letter="Отклик на «{vacancy}»", on_verification=complete_fixture)
                     self.assertIs(vacancy_page, login_page)
                     self.assertEqual(job.title, "Тестовая вакансия")
                     self.assertTrue(sent)
+                    self.assertEqual(verification, [True, False])
                     with self.assertRaisesRegex(ValueError, "без письма"):
                         submit_application(vacancy_page, "https://hh.ru/vacancy/456")
                     with self.assertRaisesRegex(HhVerificationRequired, "CAPTCHA"):

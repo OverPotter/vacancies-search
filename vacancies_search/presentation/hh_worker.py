@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 from vacancies_search.domain.mail import DEFAULT_HH_BODY
 
 from .cli import dashboard_url, record_hh_application
-from .hh_browser import HhVerificationRequired, check_captcha, connect_account, dashboard_pages, open_page, submit_application, vacancy_site
+from .hh_browser import HhVerificationRequired, connect_account, dashboard_pages, open_page, submit_application, vacancy_site
 
 
 ENV_PATH = Path(".env")
@@ -91,6 +91,11 @@ def load_group(page, urls):
 def process(task, dashboard, update, page_for):
     sent = 0
     processed = skipped = task.get("skipped", 0)
+
+    def verification_status(waiting):
+        state = "verification" if waiting else "running"
+        update(state, sent, skipped, processed)
+
     try:
         if task["kind"] == "connect":
             site = task["site"]
@@ -109,12 +114,12 @@ def process(task, dashboard, update, page_for):
                         verification_tab = None
                         try:
                             for tab, url, ready in tabs:
-                                check_captcha(tab)
-                            for tab, url, ready in tabs:
                                 try:
                                     if not ready:
                                         raise ValueError("Вакансия недоступна.")
-                                    job, automatic = submit_application(tab, url, letter=letter, preloaded=True)
+                                    tab.bring_to_front()
+                                    job, automatic = submit_application(tab, url, letter=letter, preloaded=True,
+                                                                        on_verification=verification_status)
                                 except ValueError as error:
                                     print(f"HH: {url} — {error}", flush=True)
                                     skipped += 1

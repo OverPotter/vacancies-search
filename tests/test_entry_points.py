@@ -224,14 +224,24 @@ class EntryPointTests(TestCase):
                     url=job.url, title=job.title, source="hh", channel="hh", automatic=automatic,
                 )).raise_for_status()
 
-            page = object()
+            def submit(_, url, *, letter, preloaded, on_verification):
+                self.assertEqual(url, recent.url)
+                on_verification(True)
+                waiting = client.get(path + "/status").raise_for_status().json()["task"]
+                self.assertEqual((waiting["id"], waiting["state"], waiting["processed"]), (short["id"], "verification", 0))
+                self.assertEqual(client.post(f"{path}/{long['id']}/send").status_code, 409)
+                on_verification(False)
+                return recent, True
+
+            page = Mock()
             with patch(
-                "vacancies_search.presentation.hh_worker.submit_application", return_value=(recent, True),
+                "vacancies_search.presentation.hh_worker.submit_application", side_effect=submit,
             ) as apply, patch("vacancies_search.presentation.hh_worker.record_hh_application", side_effect=record), patch(
                 "vacancies_search.presentation.hh_worker.load_group", return_value=[(page, recent.url, True)],
-            ), patch("vacancies_search.presentation.hh_worker.check_captcha"):
+            ):
                 process(task, "http://localhost", update, lambda _: nullcontext(page))
-            apply.assert_called_once_with(page, recent.url, letter=letter, preloaded=True)
+            self.assertEqual(apply.call_args.args, (page, recent.url))
+            self.assertEqual(apply.call_args.kwargs["letter"], letter)
             status = client.get(path + "/status").raise_for_status().json()["task"]
             self.assertEqual((status["state"], status["sent"], status["processed"]), ("done", 1, 1))
             self.assertEqual(client.get("/api/applications").json()[0]["url"], recent.url)

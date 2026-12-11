@@ -144,18 +144,42 @@ def captcha_check(page):
     ).first
 
 
-def check_captcha(page):
-    if captcha_check(page).is_visible():
-        page.bring_to_front()
-        raise HhVerificationRequired("HH запросил CAPTCHA. Пройдите её в открытом окне и повторите отправку из дашборда.")
+def check_captcha(page, on_verification=None):
+    challenge = captcha_check(page)
+    if not challenge.is_visible():
+        return False
+    page.bring_to_front()
+    if on_verification is None:
+        raise HhVerificationRequired("HH запросил CAPTCHA. Пройдите её в открытом окне Chromium.")
+
+    from playwright.sync_api import Error, TimeoutError
+
+    on_verification(True)
+    try:
+        challenge.wait_for(state="hidden", timeout=300000)
+    except TimeoutError as error:
+        raise HhVerificationRequired("HH всё ещё показывает CAPTCHA. Завершите проверку в Chromium и запустите отклики снова.") from error
+    except Error as error:
+        raise HhVerificationRequired("Окно проверки HH стало недоступно. Откройте его заново из дашборда.") from error
+    on_verification(False)
+    return True
 
 
-def submit_application(page, url: str, *, letter: str = DEFAULT_HH_BODY, preloaded: bool = False) -> tuple[Job, bool]:
+def wait_for_hh_control(page, control, on_verification, *, timeout):
+    while True:
+        control.or_(captcha_check(page)).first.wait_for(timeout=timeout)
+        if not check_captcha(page, on_verification):
+            return
+
+
+def submit_application(page, url: str, *, letter: str = DEFAULT_HH_BODY, preloaded: bool = False,
+                       on_verification=None) -> tuple[Job, bool]:
     site = vacancy_site(url)
     from playwright.sync_api import Error, TimeoutError
 
     if not preloaded:
         open_page(page, url, wait_until="commit")
+    check_captcha(page, on_verification)
     if (urlsplit(page.url).hostname or "").removeprefix("www.") != site:
         raise ValueError("Сайт перенаправил на другой домен. Проверьте вакансию в браузере.")
     if urlsplit(page.url).path.startswith("/account/"):
@@ -169,10 +193,9 @@ def submit_application(page, url: str, *, letter: str = DEFAULT_HH_BODY, preload
     apply_button = page.locator('[data-qa="vacancy-response-link-top"]').filter(visible=True).first
     signed_out = page.locator('[data-qa~="mainmenu_loginButton"]').filter(visible=True)
     try:
-        applied.or_(apply_button).or_(signed_out).or_(captcha_check(page)).first.wait_for(timeout=30000)
+        wait_for_hh_control(page, applied.or_(apply_button).or_(signed_out), on_verification, timeout=30000)
     except TimeoutError as error:
         raise ValueError("Кнопка отклика недоступна. Проверьте вакансию на сайте HH.") from error
-    check_captcha(page)
     if signed_out.first.is_visible():
         raise OSError(f"HH запросил авторизацию. Войдите на {site} через раздел откликов HH.")
 
@@ -218,8 +241,7 @@ def submit_application(page, url: str, *, letter: str = DEFAULT_HH_BODY, preload
         field = page.locator(LETTER_INPUT).filter(visible=True).first
         add_letter = page.locator('[data-qa="add-cover-letter"], [data-qa="vacancy-response-letter-toggle"]').filter(visible=True).first
         error_notice = page.locator('[data-qa="vacancy-response-error-notification"]').filter(visible=True).first
-        field.or_(add_letter).or_(error_notice).or_(captcha_check(page)).first.wait_for(timeout=35000)
-        check_captcha(page)
+        wait_for_hh_control(page, field.or_(add_letter).or_(error_notice), on_verification, timeout=35000)
         if blocked or error_notice.is_visible():
             raise ValueError(NO_LETTER_FORM)
         if add_letter.is_visible() and not field.is_visible():
@@ -227,21 +249,28 @@ def submit_application(page, url: str, *, letter: str = DEFAULT_HH_BODY, preload
         field.fill(body)
         if field.input_value() != body:
             raise ValueError("HH не принял полный текст сопроводительного письма.")
-        check_captcha(page)
+        check_captcha(page, on_verification)
         send_requested = True
         confirm.click()
-        applied.or_(error_notice).or_(captcha_check(page)).first.wait_for(timeout=60000)
-        check_captcha(page)
+        wait_for_hh_control(page, applied.or_(error_notice), on_verification, timeout=60000)
         if blocked:
             raise ValueError("HH не включил письмо в отклик. Отправка этой вакансии отменена.")
         if not applied.is_visible():
             raise OSError(UNCONFIRMED)
         confirmed = True
     except Error as error:
-        check_captcha(page)
+        verification_completed = check_captcha(page, on_verification)
         if blocked or not send_requested:
             raise ValueError(NO_LETTER_FORM) from error
-        raise OSError(UNCONFIRMED) from error
+        if not verification_completed:
+            raise OSError(UNCONFIRMED) from error
+        try:
+            wait_for_hh_control(page, applied, on_verification, timeout=60000)
+        except Error as confirmation_error:
+            raise OSError(UNCONFIRMED) from confirmation_error
+        if blocked:
+            raise OSError(UNCONFIRMED) from error
+        confirmed = True
     finally:
         send_requested = False
         if confirmed:

@@ -22,7 +22,7 @@ def vacancy_id(url: str) -> str:
 
 
 class WorkerResult(BaseModel):
-    state: Literal["running", "done", "failed"]
+    state: Literal["running", "verification", "done", "failed"]
     sent: int = Field(ge=0)
     skipped: int = Field(ge=0)
     processed: int = Field(ge=0)
@@ -44,7 +44,7 @@ def hh_batch_routes(applications, outgoing, search, queue) -> APIRouter:
 
     def start(kind, payload, identifier=None):
         current = queue.status()
-        if monotonic() - last_seen > 15 and not (current and current["state"] == "running"):
+        if monotonic() - last_seen > 15 and not (current and current["state"] in {"running", "verification"}):
             raise HTTPException(503, "Локальный обработчик HH отключён.")
         try:
             return {"id": queue.start(kind, payload, identifier)}
@@ -106,7 +106,7 @@ def hh_batch_routes(applications, outgoing, search, queue) -> APIRouter:
     def status(response: Response, id: str = ""):
         response.headers["Cache-Control"] = "no-store"
         latest = queue.status()
-        return {"online": monotonic() - last_seen <= 15 or bool(latest and latest["state"] == "running"),
+        return {"online": monotonic() - last_seen <= 15 or bool(latest and latest["state"] in {"running", "verification"}),
                 "task": queue.status(id) if id else latest}
 
     @router.post("/worker/claim", dependencies=[Depends(worker_auth)])
