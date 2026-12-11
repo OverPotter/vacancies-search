@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import json
 import re
 from contextlib import closing, contextmanager
 from pathlib import Path
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import urlsplit
 
 from vacancies_search.domain.mail import DEFAULT_HH_BODY, render_template
 from vacancies_search.domain.models import Job
@@ -14,7 +13,7 @@ SITES = ("hh.ru", "rabota.by")
 PROFILE = Path.home() / ".vacancies-search" / "hh-browser"
 APPLIED = re.compile(r"^(Вы откликнулись|Ваш отклик отправлен работодателю|Вы уже откликались на эту вакансию|Резюме доставлено|Отклик отправлен)$")
 UNCONFIRMED = "HH не подтвердил отклик. Проверьте раздел «Отклики» на сайте перед повторным запуском."
-NO_LETTER_FORM = "HH предложил быстрый отклик без письма или дополнительную анкету. Вакансия пропущена."
+NO_RESPONSE_FORM = "HH не открыл доступную форму отклика. Проверьте вакансию на сайте."
 LETTER_INPUT = 'textarea[data-qa="vacancy-response-popup-form-letter-input"], [data-qa="vacancy-response-popup-form-letter-input"] textarea'
 RESPONSE_ROUTE = re.compile(r"^https://(?:www\.)?(?:hh\.ru|rabota\.by)/applicant/vacancy_response(?:[/?]|$|_)")
 
@@ -214,66 +213,55 @@ def submit_application(page, url: str, *, letter: str = DEFAULT_HH_BODY, preload
     body = body.strip()
     if not body:
         raise ValueError("Добавьте сопроводительное письмо для отклика HH.")
-    send_requested = False
-    confirmed = False
-    blocked = False
+    submitted = False
+    confirm = page.locator('[data-qa="vacancy-response-submit-popup"]').filter(visible=True).first
+    field = page.locator(LETTER_INPUT).filter(visible=True).first
+    add_letter = page.locator('[data-qa="add-cover-letter"], [data-qa="vacancy-response-letter-toggle"]').filter(visible=True).first
+    error_notice = page.locator('[data-qa="vacancy-response-error-notification"]').filter(visible=True).first
+    result = applied.or_(error_notice)
 
-    def require_letter(route):
-        nonlocal blocked
-        if route.request.method not in {"POST", "PUT", "PATCH"}:
-            route.fallback()
-            return
-        payload = route.request.post_data or ""
-        if send_requested and any(text in payload for text in (
-            body, body.replace("\n", "\r\n"), quote_plus(body), quote_plus(body.replace("\n", "\r\n")),
-            json.dumps(body)[1:-1], json.dumps(body, ensure_ascii=False)[1:-1],
-        )):
-            route.fallback()
-            return
-        blocked = True
-        route.abort()
+    def observe_submission(request):
+        nonlocal submitted
+        if request.method in {"POST", "PUT", "PATCH"} and RESPONSE_ROUTE.match(request.url):
+            submitted = True
 
-    page.unroute(RESPONSE_ROUTE)
-    page.route(RESPONSE_ROUTE, require_letter)
+    page.on("request", observe_submission)
     try:
         apply_button.click(timeout=30000)
-        confirm = page.locator('[data-qa="vacancy-response-submit-popup"]').filter(visible=True).first
-        field = page.locator(LETTER_INPUT).filter(visible=True).first
-        add_letter = page.locator('[data-qa="add-cover-letter"], [data-qa="vacancy-response-letter-toggle"]').filter(visible=True).first
-        error_notice = page.locator('[data-qa="vacancy-response-error-notification"]').filter(visible=True).first
-        wait_for_hh_control(page, field.or_(add_letter).or_(error_notice), on_verification, timeout=35000)
-        if blocked or error_notice.is_visible():
-            raise ValueError(NO_LETTER_FORM)
-        if add_letter.is_visible() and not field.is_visible():
-            add_letter.click()
-        field.fill(body)
-        if field.input_value() != body:
-            raise ValueError("HH не принял полный текст сопроводительного письма.")
-        check_captcha(page, on_verification)
-        send_requested = True
-        confirm.click()
-        wait_for_hh_control(page, applied.or_(error_notice), on_verification, timeout=60000)
-        if blocked:
-            raise ValueError("HH не включил письмо в отклик. Отправка этой вакансии отменена.")
+        wait_for_hh_control(page, result.or_(confirm).or_(field).or_(add_letter), on_verification, timeout=35000)
+        if not submitted and not applied.is_visible() and not error_notice.is_visible():
+            if add_letter.is_visible() and not field.is_visible():
+                add_letter.click()
+                try:
+                    wait_for_hh_control(page, field, on_verification, timeout=12000)
+                except TimeoutError:
+                    pass
+            if field.is_visible():
+                field.fill(body)
+                if field.input_value() != body:
+                    raise ValueError("HH не принял полный текст сопроводительного письма.")
+            wait_for_hh_control(page, result.or_(confirm), on_verification, timeout=12000)
+            if not submitted and not applied.is_visible() and not error_notice.is_visible():
+                if not confirm.is_enabled() or confirm.evaluate("button => Boolean(button.form?.querySelector(':invalid'))"):
+                    raise ValueError("Для отклика HH нужно заполнить дополнительные поля.")
+                submitted = True
+                confirm.click()
+        wait_for_hh_control(page, result, on_verification, timeout=60000)
         if not applied.is_visible():
-            raise OSError(UNCONFIRMED)
-        confirmed = True
+            if submitted:
+                raise OSError(UNCONFIRMED)
+            raise ValueError(NO_RESPONSE_FORM)
     except Error as error:
         verification_completed = check_captcha(page, on_verification)
-        if blocked or not send_requested:
-            raise ValueError(NO_LETTER_FORM) from error
+        if not submitted and not verification_completed:
+            raise ValueError(NO_RESPONSE_FORM) from error
         if not verification_completed:
             raise OSError(UNCONFIRMED) from error
         try:
             wait_for_hh_control(page, applied, on_verification, timeout=60000)
         except Error as confirmation_error:
             raise OSError(UNCONFIRMED) from confirmation_error
-        if blocked:
-            raise OSError(UNCONFIRMED) from error
-        confirmed = True
     finally:
-        send_requested = False
-        if confirmed:
-            page.unroute(RESPONSE_ROUTE, require_letter)
+        page.remove_listener("request", observe_submission)
     print("Сайт подтвердил отклик.")
     return job, True

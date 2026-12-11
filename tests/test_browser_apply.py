@@ -39,15 +39,35 @@ class BrowserApplyTests(TestCase):
             elif path == "/applicant/resumes":
                 route.fulfill(content_type="text/html; charset=utf-8", body="<h1>Мои резюме</h1>")
             elif path == "/applicant/vacancy_response/popup":
-                sent_letters.append(parse_qs(route.request.post_data or "").get("letter"))
-                route.fulfill(body="OK")
+                data = parse_qs(route.request.post_data or "")
+                sent_letters.append(data.get("letter"))
+                route.fulfill(status=503 if data.get("vacancyId") == ["457"] else 200, body="OK")
             elif path == "/vacancy/456":
                 route.fulfill(content_type="text/html; charset=utf-8", body="""
                     <button data-qa="vacancy-response-link-top" onclick="
                         fetch('/applicant/vacancy_response/popup', {method:'POST', body:'vacancyId=456'})
-                            .catch(() => document.getElementById('error').hidden = false)
+                            .then(() => document.getElementById('sent').hidden = false)
+                    ">Откликнуться</button>
+                    <p hidden id="sent">Резюме доставлено</p>
+                """)
+            elif path == "/vacancy/457":
+                route.fulfill(content_type="text/html; charset=utf-8", body="""
+                    <button data-qa="vacancy-response-link-top" onclick="
+                        fetch('/applicant/vacancy_response/popup', {method:'POST', body:'vacancyId=457'})
+                            .then(() => document.getElementById('error').hidden = false)
                     ">Откликнуться</button>
                     <p hidden id="error" data-qa="vacancy-response-error-notification">Ошибка</p>
+                """)
+            elif path == "/vacancy/458":
+                route.fulfill(content_type="text/html; charset=utf-8", body="""
+                    <button data-qa="vacancy-response-link-top" onclick="document.getElementById('confirm').hidden = false">
+                        Откликнуться
+                    </button>
+                    <button hidden id="confirm" data-qa="vacancy-response-submit-popup" onclick="
+                        fetch('/applicant/vacancy_response/popup', {method:'POST', body:'vacancyId=458'})
+                            .then(() => document.getElementById('sent').hidden = false)
+                    ">Отправить</button>
+                    <p hidden id="sent">Отклик отправлен</p>
                 """)
             elif path == "/vacancy/789":
                 route.fulfill(content_type="text/html; charset=utf-8", body="<h1>Подтвердите, что вы не робот</h1>")
@@ -96,11 +116,13 @@ class BrowserApplyTests(TestCase):
                     self.assertEqual(job.title, "Тестовая вакансия")
                     self.assertTrue(sent)
                     self.assertEqual(verification, [True, False])
-                    with self.assertRaisesRegex(ValueError, "без письма"):
-                        submit_application(vacancy_page, "https://hh.ru/vacancy/456")
+                    self.assertTrue(submit_application(vacancy_page, "https://hh.ru/vacancy/456")[1])
+                    with self.assertRaisesRegex(OSError, "не подтвердил отклик"):
+                        submit_application(vacancy_page, "https://hh.ru/vacancy/457")
+                    self.assertTrue(submit_application(vacancy_page, "https://hh.ru/vacancy/458")[1])
                     with self.assertRaisesRegex(HhVerificationRequired, "CAPTCHA"):
                         submit_application(vacancy_page, "https://hh.ru/vacancy/789")
-                self.assertEqual(sent_letters, [["Отклик на «Тестовая вакансия»"]])
+                self.assertEqual(sent_letters, [["Отклик на «Тестовая вакансия»"], None, None, None])
                 launch.assert_called_once()
                 login_page.context.close()
                 with page_for("hh.ru") as reopened:

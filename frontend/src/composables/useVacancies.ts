@@ -19,7 +19,8 @@ export function useVacancies() {
     + Number(filters.english !== 'any') + filters.locations.length
     + Number(!!filters.tag) + Number(!!filters.source))
 
-  async function load(refresh = false) {
+  async function load(refresh = false, quiet = false) {
+    if (quiet && loading.value) return
     controller?.abort()
     const current = new AbortController()
     controller = current
@@ -31,8 +32,10 @@ export function useVacancies() {
     if (appliedFilters.english !== 'any') params.set('english', appliedFilters.english)
     if (appliedFilters.tag) params.set('tag', appliedFilters.tag)
     if (appliedFilters.source) params.set('source_filter', appliedFilters.source)
-    loading.value = true
-    error.value = ''
+    if (!quiet) {
+      loading.value = true
+      error.value = ''
+    }
     try {
       const path = refresh ? '/api/refresh' : '/api/search'
       const response = await fetch(path + '?' + params, {
@@ -41,6 +44,7 @@ export function useVacancies() {
       const payload = await response.json()
       if (current.signal.aborted) return
       if (response.status === 502 && payload.source_errors) {
+        if (quiet) return
         data.value = payload
         reportQuery.value = ''
         error.value = 'Источники не ответили. Повторите поиск позже.'
@@ -51,7 +55,7 @@ export function useVacancies() {
       params.delete('page')
       reportQuery.value = params.toString()
     } catch (reason) {
-      if (!current.signal.aborted) {
+      if (!quiet && !current.signal.aborted) {
         reportQuery.value = ''
         error.value = reason instanceof TypeError
           ? 'Нет связи с локальным сервером. Проверьте запуск FastAPI.'
@@ -94,6 +98,6 @@ export function useVacancies() {
 
   return {
     keyword, company, filters, age, data, loading, error, activeFilters, reportQuery,
-    submit, applyFilters, resetFilters, setAge, setPage, reload: () => load(), refresh: () => load(true),
+    submit, applyFilters, resetFilters, setAge, setPage, reload: (quiet = false) => load(false, quiet), refresh: () => load(true),
   }
 }

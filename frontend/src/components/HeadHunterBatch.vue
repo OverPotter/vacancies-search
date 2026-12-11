@@ -20,7 +20,7 @@ interface Task {
   error: string
 }
 
-const props = defineProps<{ query: string; searchBusy: boolean; snapshotAt?: string }>()
+const props = defineProps<{ open: boolean; query: string; searchBusy: boolean; snapshotAt?: string }>()
 const emit = defineEmits<{ sent: [] }>()
 const api = '/api/hh/batch'
 const period = shallowRef<Age>('24h')
@@ -55,7 +55,7 @@ async function json<T>(path: string, method = 'GET', signal?: AbortSignal, body?
   return data
 }
 
-watch([previewQuery, () => props.snapshotAt, () => props.searchBusy], () => {
+watch([() => props.open, previewQuery, () => props.snapshotAt, () => props.searchBusy], () => {
   previewRequest?.abort()
   preview.value = null
   preparing.value = false
@@ -64,7 +64,7 @@ watch([previewQuery, () => props.snapshotAt, () => props.searchBusy], () => {
 }, { immediate: true })
 
 async function prepare() {
-  if (!previewQuery.value || preparing.value || props.searchBusy) return
+  if (!props.open || !previewQuery.value || preparing.value || props.searchBusy) return
   const controller = new AbortController()
   previewRequest?.abort()
   previewRequest = controller
@@ -91,9 +91,12 @@ async function refreshStatus() {
     online.value = result.online
     const previous = task.value
     task.value = result.task
-    if (previous && result.task?.kind === 'send' && result.task.id === previous.id &&
-        (previous.state === 'queued' || previous.state === 'running' || previous.state === 'verification') &&
-        (result.task.state === 'done' || result.task.state === 'failed') && result.task.processed > 0) emit('sent')
+    if (result.task?.kind === 'send') {
+      const sameBatch = previous?.id === result.task.id
+      const completed = sameBatch && (previous.state === 'queued' || previous.state === 'running' || previous.state === 'verification') &&
+        (result.task.state === 'done' || result.task.state === 'failed')
+      if (result.task.sent > (sameBatch ? previous.sent : 0) || (completed && result.task.processed > 0)) emit('sent')
+    }
     if (result.task?.kind === 'send' && result.task.state === 'failed' && result.task.id === preview.value?.id &&
         (previous?.id !== result.task.id || previous.state !== 'failed')) void prepare()
   } catch {
@@ -103,7 +106,7 @@ async function refreshStatus() {
 
 async function poll() {
   await refreshStatus()
-  if (mounted) timer = window.setTimeout(poll, 1800)
+  if (mounted) timer = window.setTimeout(poll, props.open || active.value ? 1800 : 5000)
 }
 
 async function start(path: string) {
@@ -131,7 +134,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section id="hh-batch" class="mail-form mail-batch" aria-labelledby="hh-batch-title" :aria-busy="preparing || starting">
+  <section v-show="props.open" id="hh-batch" class="mail-form mail-batch" aria-labelledby="hh-batch-title" :aria-busy="preparing || starting">
     <h3 id="hh-batch-title">Отклики на вакансии HH</h3>
     <p>Вакансии со всех страниц поиска. Используется резюме по умолчанию в аккаунте HH.</p>
     <label>Период публикации
@@ -161,7 +164,7 @@ onUnmounted(() => {
         </ul>
       </details>
       <label v-if="preview.id">Сопроводительное письмо
-        <small>Дашборд подставит название вакансии вместо <code v-text="'{vacancy}'" />.</small>
+        <small>Дашборд подставит название вместо <code v-text="'{vacancy}'" />. Если у HH нет поля письма, уйдёт отклик с резюме.</small>
         <textarea v-model="letter" rows="6" maxlength="1800" required :disabled="active || starting" />
       </label>
       <div v-if="preview.id" class="mail-actions">

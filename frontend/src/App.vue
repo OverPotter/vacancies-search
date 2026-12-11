@@ -22,8 +22,8 @@ const {
 const draftJob = shallowRef<Vacancy | null>(null)
 
 function mailSent() {
-  void loadApplications()
-  void reload()
+  void loadApplications(true)
+  void reload(true)
 }
 
 async function recordApplication(job: Vacancy, channel: Channel) {

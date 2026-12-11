@@ -387,7 +387,7 @@ async function cancel(id: string, target: DeliveryChannel) {
           @click="toggleBatch('telegram')">Откликнуться всем в Telegram</button>
       </div>
     </header>
-    <HeadHunterBatch v-if="hhBatchOpen" :query="props.query" :search-busy="props.searchBusy" :snapshot-at="props.snapshotAt"
+    <HeadHunterBatch :open="hhBatchOpen" :query="props.query" :search-busy="props.searchBusy" :snapshot-at="props.snapshotAt"
       @sent="emit('sent')" />
     <TelegramConnection :delivery-ready="telegramBox?.ready" @connected="refreshMailbox" />
     <div v-if="mailboxError" class="journal-message">
