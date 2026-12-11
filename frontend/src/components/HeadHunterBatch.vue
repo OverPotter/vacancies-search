@@ -86,6 +86,8 @@ async function refreshStatus() {
     if (previous && result.task?.kind === 'send' && result.task.id === previous.id &&
         (previous.state === 'queued' || previous.state === 'running') &&
         (result.task.state === 'done' || result.task.state === 'failed') && result.task.processed > 0) emit('sent')
+    if (result.task?.kind === 'send' && result.task.state === 'failed' && result.task.id === preview.value?.id &&
+        (previous?.id !== result.task.id || previous.state !== 'failed')) void prepare()
   } catch {
     if (mounted) online.value = false
   }
@@ -150,7 +152,7 @@ onUnmounted(() => {
         </ul>
       </details>
       <div v-if="preview.id" class="mail-actions">
-        <button class="button primary" type="button" :disabled="!online || active || starting || props.searchBusy || submittedId === preview.id"
+        <button class="button primary" type="button" :disabled="!online || active || starting || preparing || props.searchBusy || submittedId === preview.id"
           @click="start('/' + preview.id + '/send')">Отправить · {{ preview.items.length }}</button>
         <button v-for="site in sites" :key="site" class="button" type="button" :disabled="!online || active || starting"
           @click="start('/connect/' + site)">Войти на {{ site }}</button>
@@ -159,7 +161,9 @@ onUnmounted(() => {
     <p v-if="online === false" role="status">Локальный обработчик HH отключён.</p>
     <p v-if="actionError || task?.error" class="application-error" role="alert">{{ actionError || task?.error }}</p>
     <p v-if="task?.kind === 'connect' && active" role="status">Войдите в аккаунт в открывшемся окне браузера.</p>
-    <p v-else-if="task?.kind === 'connect' && task.state === 'done'" role="status">Вход в HH подтверждён.</p>
+    <p v-else-if="task?.kind === 'connect' && task.state === 'done'" role="status">
+      Вход в HH подтверждён. Оставьте окно Chromium открытым до завершения отправки.
+    </p>
     <p v-else-if="task?.kind === 'send'" role="status">
       {{ active ? 'Отправляем отклики.' : task.state === 'done' ? 'Отправка завершена.' : 'Отправка остановлена.' }}
       Обработано: {{ task.processed }} из {{ task.total }}. Отправлено: {{ task.sent }}. Пропущено: {{ task.skipped }}.

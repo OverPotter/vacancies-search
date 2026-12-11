@@ -1,11 +1,60 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from vacancies_search.infrastructure.browser_apply import Candidate, fill_form, form_url, submit_form
 
 
 class BrowserApplyTests(TestCase):
+    def test_hh_dashboard_keeps_the_browser_session_between_actions(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ModuleNotFoundError:
+            self.skipTest("Установите зависимости '.[browser]'")
+
+        from vacancies_search.presentation.hh_browser import connect_account, dashboard_pages, open_page
+
+        with sync_playwright() as runtime:
+            if not Path(runtime.chromium.executable_path).exists():
+                self.skipTest("Установите Chromium")
+
+        def launch_in_test(runtime, site, *, headless):
+            self.assertFalse(headless)
+            return runtime.chromium.launch_persistent_context(Path(directory) / site, headless=True)
+
+        def respond(route):
+            path = urlsplit(route.request.url).path
+            if path == "/account/login":
+                route.fulfill(
+                    content_type="text/html; charset=utf-8",
+                    headers={"Set-Cookie": "test_login=ok; Secure; HttpOnly; Path=/"},
+                    body="<script>location.assign('/applicant/resumes')</script>",
+                )
+            elif "test_login=ok" not in route.request.all_headers().get("cookie", ""):
+                route.fulfill(status=403)
+            else:
+                heading = "Мои резюме" if path == "/applicant/resumes" else "Тестовая вакансия"
+                route.fulfill(content_type="text/html; charset=utf-8", body=f"<h1>{heading}</h1>")
+
+        with TemporaryDirectory() as directory, patch(
+            "vacancies_search.presentation.hh_browser.launch_context", side_effect=launch_in_test,
+        ) as launch:
+            with dashboard_pages() as page_for:
+                with page_for("hh.ru") as login_page:
+                    login_page.context.route("https://hh.ru/**", respond)
+                    connect_account(login_page, "hh.ru")
+                with page_for("hh.ru") as vacancy_page:
+                    open_page(vacancy_page, "https://hh.ru/vacancy/123")
+                    self.assertIs(vacancy_page, login_page)
+                    self.assertEqual(vacancy_page.get_by_role("heading").inner_text(), "Тестовая вакансия")
+                launch.assert_called_once()
+                login_page.context.close()
+                with page_for("hh.ru") as reopened:
+                    self.assertIsNot(reopened, login_page)
+            self.assertEqual(launch.call_count, 2)
+
     def test_supported_forms_autofill_and_fixture_submission(self):
         try:
             from playwright.sync_api import sync_playwright

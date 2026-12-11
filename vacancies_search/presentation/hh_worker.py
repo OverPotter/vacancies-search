@@ -12,7 +12,7 @@ from time import sleep
 from urllib.request import Request, urlopen
 
 from .cli import dashboard_url, record_hh_application
-from .hh_browser import browser_page, connect_account, submit_application, vacancy_site
+from .hh_browser import connect_account, dashboard_pages, submit_application, vacancy_site
 
 
 ENV_PATH = Path(".env")
@@ -65,18 +65,20 @@ def launch_agent(dashboard=None):
     subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
 
 
-def process(task, dashboard, update):
+def process(task, dashboard, update, page_for):
     sent = 0
     processed = skipped = task.get("skipped", 0)
     try:
         if task["kind"] == "connect":
-            connect_account(task["site"])
+            site = task["site"]
+            with page_for(site) as page:
+                connect_account(page, site)
         else:
             sites = {}
             for url in task["urls"]:
                 sites.setdefault(vacancy_site(url), []).append(url)
             for site, urls in sites.items():
-                with browser_page(site, headless=True) as page:
+                with page_for(site) as page:
                     for url in urls:
                         update("running", sent, skipped, processed)
                         try:
@@ -106,19 +108,20 @@ def run(dashboard, token):
         with urlopen(req, timeout=10) as response:
             return json.load(response)
 
-    while True:
-        try:
-            task = request("POST", "claim")
-            if task:
-                def update(state, sent, skipped, processed, error=""):
-                    request("PUT", task["id"], dict(
-                        state=state, sent=sent, skipped=skipped, processed=processed, error=error,
-                    ))
+    with dashboard_pages() as page_for:
+        while True:
+            try:
+                task = request("POST", "claim")
+                if task:
+                    def update(state, sent, skipped, processed, error=""):
+                        request("PUT", task["id"], dict(
+                            state=state, sent=sent, skipped=skipped, processed=processed, error=error,
+                        ))
 
-                process(task, dashboard, update)
-        except OSError as error:
-            print(f"Связь с дашбордом HH: {error}", flush=True)
-        sleep(2)
+                    process(task, dashboard, update, page_for)
+            except OSError as error:
+                print(f"Связь с дашбордом HH: {error}", flush=True)
+            sleep(2)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,32 +15,73 @@ UNCONFIRMED = "HH не подтвердил отклик. Проверьте р�
 
 
 @contextmanager
-def browser_page(site, *, headless):
+def browser_runtime():
     try:
-        from playwright.sync_api import Error, TimeoutError, sync_playwright
+        from playwright.sync_api import sync_playwright
     except ImportError as error:
         raise ValueError("Установите Playwright: python3 -m pip install '.[browser]'") from error
+    with sync_playwright() as playwright:
+        yield playwright
+
+
+def launch_context(playwright, site, *, headless):
+    from playwright.sync_api import Error
 
     profile = PROFILE / site
     if headless and not profile.is_dir():
         raise ValueError(f"Сначала войдите на {site} через раздел откликов HH.")
     PROFILE.mkdir(mode=0o700, parents=True, exist_ok=True)
     profile.mkdir(mode=0o700, exist_ok=True)
-    with sync_playwright() as playwright:
+    try:
+        return playwright.chromium.launch_persistent_context(profile, headless=headless)
+    except Error as error:
+        raise OSError("Не удалось запустить Chromium. Проверьте установку командой python3 -m playwright install chromium и закройте другие окна этого профиля.") from error
+
+
+def context_page(context):
+    page = context.pages[0] if context.pages else context.new_page()
+    page.set_default_timeout(12000)
+    return page
+
+
+@contextmanager
+def browser_errors():
+    from playwright.sync_api import Error, TimeoutError
+
+    try:
+        yield
+    except TimeoutError as error:
+        raise OSError("Страница HH не ответила вовремя.") from error
+    except Error as error:
+        raise OSError("Ошибка при открытии или чтении страницы HH. Проверьте окно Chromium.") from error
+
+
+@contextmanager
+def browser_page(site, *, headless):
+    with browser_runtime() as playwright, closing(launch_context(playwright, site, headless=headless)) as context:
+        with browser_errors():
+            yield context_page(context)
+
+
+@contextmanager
+def dashboard_pages():
+    contexts = {}
+    with browser_runtime() as playwright:
+        @contextmanager
+        def page_for(site):
+            context = contexts.get(site)
+            if context is None:
+                context = launch_context(playwright, site, headless=False)
+                contexts[site] = context
+                context.on("close", lambda _: contexts.pop(site, None))
+            with browser_errors():
+                yield context_page(context)
+
         try:
-            context = playwright.chromium.launch_persistent_context(profile, headless=headless)
-        except Error as error:
-            raise OSError("Не удалось запустить Chromium. Проверьте установку командой python3 -m playwright install chromium и закройте другие окна этого профиля.") from error
-        try:
-            page = context.pages[0] if context.pages else context.new_page()
-            page.set_default_timeout(12000)
-            yield page
-        except TimeoutError as error:
-            raise OSError("Страница HH не ответила вовремя.") from error
-        except Error as error:
-            raise OSError("Ошибка при открытии или чтении страницы HH.") from error
+            yield page_for
         finally:
-            context.close()
+            for context in tuple(contexts.values()):
+                context.close()
 
 
 def open_page(page, url):
@@ -63,15 +104,14 @@ def login(site):
     print("Профиль сохранён для следующих откликов.")
 
 
-def connect_account(site: str) -> None:
+def connect_account(page, site: str) -> None:
     from playwright.sync_api import TimeoutError
 
-    with browser_page(site, headless=False) as page:
-        open_page(page, f"https://{site}/account/login?backurl=%2Fapplicant%2Fresumes")
-        try:
-            page.get_by_role("heading", name="Мои резюме", exact=True).wait_for(timeout=300000)
-        except TimeoutError as error:
-            raise OSError("Вход в HH не завершён. Откройте окно входа ещё раз.") from error
+    open_page(page, f"https://{site}/account/login?backurl=%2Fapplicant%2Fresumes")
+    try:
+        page.get_by_role("heading", name="Мои резюме", exact=True).wait_for(timeout=300000)
+    except TimeoutError as error:
+        raise OSError("Вход в HH не завершён. Откройте окно входа ещё раз.") from error
 
 
 def vacancy_site(url: str) -> str:
@@ -97,7 +137,7 @@ def submit_application(page, url: str) -> tuple[Job, bool]:
     if (urlsplit(page.url).hostname or "").removeprefix("www.") != site:
         raise ValueError("Сайт перенаправил на другой домен. Проверьте вакансию в браузере.")
     if urlsplit(page.url).path.startswith("/account/"):
-        raise OSError(f"Сессия истекла. Войдите на {site} через раздел откликов HH.")
+        raise OSError(f"HH запросил авторизацию. Войдите на {site} через раздел откликов HH.")
     if urlsplit(page.url).path.rstrip("/") != urlsplit(url).path.rstrip("/"):
         raise ValueError("Сайт перенаправил на другую страницу. Проверьте вакансию в браузере.")
 
@@ -112,7 +152,7 @@ def submit_application(page, url: str) -> tuple[Job, bool]:
     apply_button = page.locator('[data-qa="vacancy-response-link-top"]').filter(visible=True)
     signed_out = page.locator('[data-qa~="mainmenu_loginButton"]').filter(visible=True)
     if signed_out.first.is_visible():
-        raise OSError(f"Сессия истекла. Войдите на {site} через раздел откликов HH.")
+        raise OSError(f"HH запросил авторизацию. Войдите на {site} через раздел откликов HH.")
     try:
         applied.or_(apply_button).first.wait_for()
     except TimeoutError as error:

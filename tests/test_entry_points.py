@@ -1,5 +1,5 @@
 from dataclasses import replace
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
@@ -221,12 +221,12 @@ class EntryPointTests(TestCase):
                     url=job.url, title=job.title, source="hh", channel="hh", automatic=automatic,
                 )).raise_for_status()
 
-            from contextlib import nullcontext
-            with patch("vacancies_search.presentation.hh_worker.browser_page", return_value=nullcontext(object())), patch(
+            page = object()
+            with patch(
                 "vacancies_search.presentation.hh_worker.submit_application", return_value=(recent, True),
             ) as apply, patch("vacancies_search.presentation.hh_worker.record_hh_application", side_effect=record):
-                process(task, "http://localhost", update)
-            apply.assert_called_once()
+                process(task, "http://localhost", update, lambda _: nullcontext(page))
+            apply.assert_called_once_with(page, recent.url)
             status = client.get(path + "/status").raise_for_status().json()["task"]
             self.assertEqual((status["state"], status["sent"], status["processed"]), ("done", 1, 1))
             self.assertEqual(client.get("/api/applications").json()[0]["url"], recent.url)
