@@ -8,6 +8,7 @@ from os import getenv
 from pathlib import Path
 from typing import Optional, Sequence
 from urllib.parse import urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from vacancies_search.application.search import SearchService
@@ -26,6 +27,7 @@ from vacancies_search.reporting.structured import render_csv, render_json, rende
 
 
 RENDERERS = {"markdown": render_markdown, "json": render_json, "csv": render_csv, "table": render_text}
+DEFAULT_DASHBOARD = f"http://127.0.0.1:{getenv('VACANCIES_PORT', '32780')}"
 
 
 def search_command(args: argparse.Namespace) -> int:
@@ -89,25 +91,73 @@ def hh_apply_command(args: argparse.Namespace) -> int:
 
     vacancy_site(args.url)
     if args.send:
-        journal = urlsplit(args.dashboard)
-        if (journal.scheme != "http" or journal.hostname not in {"localhost", "127.0.0.1", "::1"}
-                or journal.username is not None or journal.path not in ("", "/") or journal.query or journal.fragment):
-            raise ValueError("--dashboard принимает локальный адрес дашборда, например http://127.0.0.1:32780")
-        endpoint = journal._replace(path="/api/applications").geturl()
+        dashboard = dashboard_url(args.dashboard)
         job, automatic = send_application(args.url)
-        request = Request(endpoint, method="PUT", headers={"Content-Type": "application/json"}, data=json.dumps({
-            "url": job.url, "title": job.title, "company": job.company, "source": "hh",
-            "channel": "hh", "automatic": automatic,
-        }).encode())
-        try:
-            with urlopen(request, timeout=5) as response:
-                if response.status != 200:
-                    raise OSError("Журнал вернул неожиданный ответ.")
-        except OSError as error:
-            raise OSError("HH подтвердил отклик, но журнал недоступен. Запустите дашборд и повторите команду для записи.") from error
+        record_hh_application(dashboard, job, automatic)
         print("Отклик записан в журнал дашборда.")
     elif not webbrowser.open(args.url):
         raise OSError("Не удалось открыть браузер.")
+    return 0
+
+
+def dashboard_url(value: str) -> str:
+    parsed = urlsplit(value)
+    if (parsed.scheme != "http" or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+            or parsed.username is not None or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        raise ValueError("--dashboard принимает локальный адрес дашборда, например http://127.0.0.1:32780")
+    return parsed._replace(path="").geturl()
+
+
+def record_hh_application(dashboard: str, job: Job, automatic: bool) -> None:
+    request = Request(dashboard + "/api/applications", method="PUT", headers={"Content-Type": "application/json"},
+                      data=json.dumps({
+                          "url": job.url, "title": job.title, "company": job.company, "source": "hh",
+                          "channel": "hh", "automatic": automatic,
+                      }).encode())
+    try:
+        with urlopen(request, timeout=5) as response:
+            if response.status != 200:
+                raise OSError("Журнал вернул неожиданный ответ.")
+    except OSError as error:
+        raise OSError("HH подтвердил отклик, но журнал недоступен. Запустите дашборд и повторите команду для записи.") from error
+
+
+def hh_batch_command(args: argparse.Namespace) -> int:
+    from uuid import UUID
+
+    from vacancies_search.presentation.hh_browser import browser_page, submit_application
+
+    dashboard = dashboard_url(args.dashboard)
+    preview = UUID(args.preview).hex
+    try:
+        with urlopen(f"{dashboard}/api/hh/batch/{preview}", timeout=10) as response:
+            plan = json.load(response)
+    except HTTPError as error:
+        if error.code == 404:
+            raise ValueError("Предпросмотр устарел. Сформируйте список HH заново.") from error
+        raise
+    sites: dict[str, list[str]] = {}
+    for url in plan["urls"]:
+        sites.setdefault(vacancy_site(url), []).append(url)
+    sent = 0
+    recorded = 0
+    skipped = plan["skipped"]
+    try:
+        for site, urls in sites.items():
+            with browser_page(site, headless=True) as page:
+                for url in urls:
+                    print(url, flush=True)
+                    try:
+                        job, automatic = submit_application(page, url)
+                    except ValueError as error:
+                        print(f"Пропущено: {error}", flush=True)
+                        skipped += 1
+                        continue
+                    record_hh_application(dashboard, job, automatic)
+                    sent += automatic
+                    recorded += 1
+    finally:
+        print(f"Новых откликов: {sent}. Записано в журнал: {recorded}. Пропущено: {skipped}.", flush=True)
     return 0
 
 
@@ -205,9 +255,13 @@ def build_parser() -> argparse.ArgumentParser:
     hh_apply = subparsers.add_parser("apply", help="Открыть вакансию HH или отправить выбранный отклик")
     hh_apply.add_argument("url", help="Ссылка на вакансию hh.ru или rabota.by")
     hh_apply.add_argument("--send", action="store_true", help="Отправить один отклик с резюме по умолчанию")
-    hh_apply.add_argument("--dashboard", default=f"http://127.0.0.1:{getenv('VACANCIES_PORT', '32780')}",
+    hh_apply.add_argument("--dashboard", default=DEFAULT_DASHBOARD,
                           help="Локальный адрес журнала откликов")
     hh_apply.set_defaults(handler=hh_apply_command)
+    hh_batch = subparsers.add_parser("hh-apply-batch", help="Отправить отклики из предпросмотра HH")
+    hh_batch.add_argument("preview", help="Идентификатор списка вакансий из дашборда")
+    hh_batch.add_argument("--dashboard", default=DEFAULT_DASHBOARD, help="Локальный адрес дашборда")
+    hh_batch.set_defaults(handler=hh_batch_command)
     apply_form = subparsers.add_parser(
         "apply-form", help="Открыть и заполнить публичную форму отклика",
     )

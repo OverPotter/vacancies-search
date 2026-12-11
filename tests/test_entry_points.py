@@ -1,11 +1,13 @@
 from dataclasses import replace
+from contextlib import contextmanager
+from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -140,6 +142,47 @@ class EntryPointTests(TestCase):
         self.assertEqual((response["channel"], response["automatic"]), ("hh", True))
         manual = self.client.put("/api/applications", json={**json.loads(request.data), "automatic": False})
         self.assertEqual(manual.json(), response)
+
+    def test_hh_batch_preview_excludes_other_sources_and_existing_applications(self):
+        first = replace(BASE_JOB, source="hh", url="https://hh.ru/vacancy/123?tech_source=api")
+        second = replace(first, url="https://rabota.by/vacancy/456")
+        duplicate = replace(first, url="https://rabota.by/vacancy/123")
+        other = replace(first, source="habr", url="https://hh.ru/vacancy/789")
+        app = create_app(self.path, service_factory=lambda _: SearchService([FakeSource([first, second, duplicate, other])]))
+        with TestClient(app, base_url="http://localhost") as client:
+            path = "/api/hh/batch/preview?source=hh&age=all&limit=1"
+            self.assertEqual(client.post(path, headers={"Origin": "https://external.test"}).status_code, 403)
+            self.assertEqual(client.post(path + "&source_filter=habr").raise_for_status().json()["items"], [])
+            preview = client.post(path).raise_for_status().json()
+            self.assertEqual([item["url"] for item in preview["items"]], [first.url, second.url])
+            client.put("/api/applications", json={"url": duplicate.url, "title": duplicate.title, "channel": "hh"}).raise_for_status()
+            plan = client.get(f"/api/hh/batch/{preview['id']}").raise_for_status().json()
+            self.assertEqual(plan, {"urls": [second.url], "skipped": 1})
+
+    def test_hh_batch_cli_journals_confirmed_and_stops_on_uncertainty(self):
+        from vacancies_search.presentation.cli import main
+        urls = ["https://hh.ru/vacancy/1", "https://hh.ru/vacancy/2", "https://hh.ru/vacancy/3"]
+        response = Mock(status=200)
+        mocked_requests = [BytesIO(json.dumps({"urls": urls, "skipped": 0}).encode()), Mock()]
+        mocked_requests[1].__enter__ = Mock(return_value=response)
+        mocked_requests[1].__exit__ = Mock(return_value=False)
+        page = object()
+
+        @contextmanager
+        def browser(site, *, headless):
+            self.assertTrue(headless)
+            self.assertEqual(site, "hh.ru")
+            yield page
+
+        vacancy = replace(BASE_JOB, source="hh", url=urls[0])
+        with patch("vacancies_search.presentation.hh_browser.browser_page", browser), patch(
+            "vacancies_search.presentation.hh_browser.submit_application", side_effect=[(vacancy, True), OSError("Uncertain")],
+        ) as submit, patch("vacancies_search.presentation.cli.urlopen", side_effect=mocked_requests) as request:
+            with self.assertRaises(SystemExit) as error:
+                main(["hh-apply-batch", "c" * 32])
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual([call.args for call in submit.call_args_list], [(page, urls[0]), (page, urls[1])])
+        self.assertEqual(json.loads(request.call_args.args[0].data)["url"], urls[0])
 
     def test_invalid_queries_and_total_failure(self):
         for query in ("age=year", "limit=-1", "source=nonexistent", "rss=https://example.test", "age=7d&age=3d", "page=0"):

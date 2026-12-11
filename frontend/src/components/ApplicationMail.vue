@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { formatDate, inspectVacancy, type Age, type Vacancy } from '../search'
+import HeadHunterBatch from './HeadHunterBatch.vue'
 import TelegramConnection from './TelegramConnection.vue'
 
 type Status = 'queued' | 'sending' | 'sent' | 'failed' | 'uncertain' | 'cancelled'
 type DeliveryChannel = 'mail' | 'telegram'
-type BatchMode = DeliveryChannel | 'auto'
 interface Message {
   id: string
   url: string
@@ -25,7 +25,7 @@ interface BatchPreview {
   fetched_at: string
   resume: Resume
   items: Array<MailTemplate & { title: string; company: string; url: string; recipient: string; channel: 'email' | 'telegram' }>
-  skipped: { no_email?: number; no_telegram?: number; no_contact?: number; already_applied: number; duplicate_recipient: number; caption_too_long?: number }
+  skipped: { no_email?: number; no_telegram?: number; already_applied: number; duplicate_recipient: number; caption_too_long?: number }
   scan: { checked: number; pending: number; unavailable: number; found: number }
   failed_sources: string[]
 }
@@ -66,9 +66,9 @@ const templates = shallowRef<Partial<Record<DeliveryChannel, MailTemplate>>>({})
 const template = computed(() => templates.value[channel.value])
 const editingTemplate = shallowRef(false)
 const batchOpen = shallowRef(false)
-const batchMode = shallowRef<BatchMode>('auto')
-const batchReady = computed(() => batchMode.value === 'auto' ? mailbox.value?.ready || telegramBox.value?.ready : connected.value)
-const batchEndpoint = computed(() => batchMode.value === 'auto' ? '/api/mail/batch/auto' : '/api/' + batchMode.value + '/batch')
+const hhBatchOpen = shallowRef(false)
+const batchMode = shallowRef<DeliveryChannel>('mail')
+const batchEndpoint = computed(() => '/api/' + batchMode.value + '/batch')
 const period = shallowRef<Exclude<Age, 'all'>>('24h')
 const preview = shallowRef<BatchPreview | null>(null)
 const batchQuery = computed(() => {
@@ -176,6 +176,7 @@ async function startEditor() {
   message.value = ''
   editingTemplate.value = !job.value
   batchOpen.value = false
+  hhBatchOpen.value = false
   preview.value = null
   await nextTick()
   panel.value?.scrollIntoView({ block: 'start' })
@@ -282,10 +283,20 @@ async function uploadResume(event: Event) {
   }
 }
 
-function toggleBatch(value: BatchMode) {
+function toggleHhBatch() {
+  hhBatchOpen.value = !hhBatchOpen.value
+  if (hhBatchOpen.value) {
+    batchOpen.value = false
+    job.value = null
+    editingTemplate.value = false
+  }
+}
+
+function toggleBatch(value: DeliveryChannel) {
+  hhBatchOpen.value = false
   batchOpen.value = !batchOpen.value || batchMode.value !== value
   batchMode.value = value
-  if (value !== 'auto') channel.value = value
+  channel.value = value
   preview.value = null
   if (batchOpen.value) {
     job.value = null
@@ -299,7 +310,7 @@ async function prepareBatch() {
   const query = batchQuery.value
   const snapshotAt = props.snapshotAt
   const target = batchEndpoint.value
-  if (!query || (batchMode.value !== 'telegram' && !batchReady.value) || !resume.value || props.searchBusy || working.value) return
+  if (!query || (batchMode.value !== 'telegram' && !connected.value) || !resume.value || props.searchBusy || working.value) return
   error.value = ''
   message.value = ''
   working.value = true
@@ -321,7 +332,7 @@ async function prepareBatch() {
 
 async function confirmBatch() {
   const id = preview.value?.id
-  if (!id || !batchReady.value || props.searchBusy || working.value) return
+  if (!id || !connected.value || props.searchBusy || working.value) return
   working.value = true
   error.value = ''
   message.value = ''
@@ -367,14 +378,16 @@ async function cancel(id: string, target: DeliveryChannel) {
       </div>
       <div class="mail-actions">
         <button class="button" type="button" :disabled="working" @click="job = null; startEditor()">Редактировать шаблон</button>
-        <button class="button primary" type="button" :aria-expanded="batchOpen && batchMode === 'auto'" :disabled="working"
-          @click="toggleBatch('auto')">Автоотклики по контактам</button>
+        <button class="button primary" type="button" :aria-expanded="hhBatchOpen" :disabled="working"
+          :aria-controls="hhBatchOpen ? 'hh-batch' : undefined"
+          @click="toggleHhBatch">Откликнуться на все вакансии HH</button>
         <button class="button" type="button" :aria-expanded="batchOpen && batchMode === 'mail'" :disabled="working"
           @click="toggleBatch('mail')">Откликнуться всем по SMTP</button>
         <button class="button" type="button" :aria-expanded="batchOpen && batchMode === 'telegram'" :disabled="working"
           @click="toggleBatch('telegram')">Откликнуться всем в Telegram</button>
       </div>
     </header>
+    <HeadHunterBatch v-if="hhBatchOpen" :query="props.query" :search-busy="props.searchBusy" :snapshot-at="props.snapshotAt" />
     <TelegramConnection :delivery-ready="telegramBox?.ready" @connected="refreshMailbox" />
     <div v-if="mailboxError" class="journal-message">
       <p role="alert">{{ mailboxError }}</p>
@@ -427,8 +440,7 @@ async function cancel(id: string, target: DeliveryChannel) {
       </div>
     </form>
     <form v-if="batchOpen" class="mail-form mail-batch" @submit.prevent="prepareBatch">
-      <h3>{{ batchMode === 'auto' ? 'Автоотклики по контактам' : batchMode === 'telegram' ? 'Отклики в Telegram' : 'Рассылка по SMTP' }}</h3>
-      <p v-if="batchMode === 'auto'">Выбираем SMTP, если есть подходящий адрес, или Telegram, если доступен контакт. Проверьте список перед отправкой.</p>
+      <h3>{{ batchMode === 'telegram' ? 'Отклики в Telegram' : 'Рассылка по SMTP' }}</h3>
       <p>Действуют фильтры последнего поиска. В список попадут вакансии со всех страниц за выбранный период.</p>
       <label>
         Период публикации
@@ -439,19 +451,18 @@ async function cancel(id: string, target: DeliveryChannel) {
         </select>
       </label>
       <p v-if="!resume">Загрузите PDF, чтобы подготовить рассылку.</p>
-      <p v-else-if="batchMode === 'auto' && !batchReady">Подключите SMTP или Telegram.</p>
       <p v-else-if="!query && !searchBusy">Выполните поиск вакансий, чтобы подготовить рассылку.</p>
       <div class="mail-actions">
         <button class="button" type="submit"
-          :disabled="working || searchBusy || !query || (batchMode !== 'telegram' && !batchReady) || !resume">
+          :disabled="working || searchBusy || !query || (batchMode !== 'telegram' && !connected) || !resume">
           {{ working ? 'Проверяем страницы…' : preview?.scan.pending ? 'Проверить ещё страницы' : 'Сформировать список получателей' }}
         </button>
       </div>
       <div v-if="preview" class="mail-batch-preview">
         <p role="status">Получателей · {{ preview.items.length }} · Резюме · {{ preview.resume.filename }}</p>
         <p>Данные поиска · <time :datetime="preview.fetched_at">{{ formatDate(preview.fetched_at, true) }}</time></p>
-        <p>{{ batchMode === 'auto' ? 'Без контакта' : batchMode === 'telegram' ? 'Без контакта Telegram' : 'Без адреса' }} ·
-          {{ preview.skipped.no_contact ?? preview.skipped.no_telegram ?? preview.skipped.no_email }} · В журнале или очереди · {{ preview.skipped.already_applied }}</p>
+        <p>{{ batchMode === 'telegram' ? 'Без контакта Telegram' : 'Без адреса' }} ·
+          {{ preview.skipped.no_telegram ?? preview.skipped.no_email }} · В журнале или очереди · {{ preview.skipped.already_applied }}</p>
         <p v-if="preview.skipped.duplicate_recipient">Повторных контактов · {{ preview.skipped.duplicate_recipient }}</p>
         <p v-if="preview.skipped.caption_too_long">Подпись к PDF длиннее 1024 символов · {{ preview.skipped.caption_too_long }}</p>
         <p v-if="preview.scan.checked">Дополнительно найдено на сайтах вакансий · {{ preview.scan.found }} из {{ preview.scan.checked }} проверенных</p>
@@ -476,7 +487,7 @@ async function cancel(id: string, target: DeliveryChannel) {
             </li>
           </ul>
         </details>
-        <button v-if="preview.id" class="button primary" type="button" :disabled="working || searchBusy || !batchReady"
+        <button v-if="preview.id" class="button primary" type="button" :disabled="working || searchBusy || !connected"
           @click="confirmBatch">Отправить всем · {{ preview.items.length }}</button>
       </div>
     </form>

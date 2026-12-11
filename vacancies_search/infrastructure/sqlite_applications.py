@@ -1,7 +1,12 @@
+from __future__ import annotations
+
+import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
+from uuid import uuid4
 
 from vacancies_search.domain.applications import Application, ApplicationChannel
 from vacancies_search.domain.models import Job
@@ -24,6 +29,11 @@ class SqliteApplications:
                     recorded_at TEXT NOT NULL,
                     automatic INTEGER NOT NULL DEFAULT 0,
                     UNIQUE (vacancy_key, channel)
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS hh_application_previews (
+                    id TEXT PRIMARY KEY, expires_at TEXT NOT NULL, urls TEXT NOT NULL
                 )
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(vacancy_applications)")}
@@ -63,6 +73,21 @@ class SqliteApplications:
     def remove(self, application_id: int) -> None:
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM vacancy_applications WHERE id = ?", (application_id,))
+
+    def save_hh_preview(self, urls: list[str], now: datetime) -> str:
+        identifier = uuid4().hex
+        with closing(self._connect()) as db, db:
+            db.execute("DELETE FROM hh_application_previews WHERE expires_at <= ?", (now.isoformat(),))
+            db.execute("INSERT INTO hh_application_previews VALUES (?, ?, ?)", (
+                identifier, (now + timedelta(minutes=30)).isoformat(), json.dumps(urls),
+            ))
+        return identifier
+
+    def hh_preview(self, identifier: str, now: datetime) -> Optional[list[str]]:
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT urls FROM hh_application_previews WHERE id = ? AND expires_at > ?",
+                             (identifier, now.isoformat())).fetchone()
+        return json.loads(row["urls"]) if row else None
 
 
 def _read_application(row: sqlite3.Row) -> Application:

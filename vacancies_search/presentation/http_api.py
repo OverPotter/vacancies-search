@@ -33,6 +33,7 @@ from vacancies_search.infrastructure.telegram_account import TelegramAccount
 from vacancies_search.infrastructure.apply_pages import direct_options
 from vacancies_search.infrastructure.sqlite_apply import PublicApplications
 from vacancies_search.presentation.application_routes import application_routes
+from vacancies_search.presentation.hh_batch_routes import hh_batch_routes
 from vacancies_search.presentation.mail_routes import local_mail_request, mail_routes
 from vacancies_search.presentation.telegram_auth_routes import telegram_auth_routes
 from vacancies_search.reporting.markdown import render_markdown, short_description
@@ -164,10 +165,10 @@ def create_app(
 
     app = FastAPI(title="Поиск вакансий", version="0.3.0", lifespan=lifespan)
     app.include_router(application_routes(applications))
-    def batch_search(query: str) -> SearchResult:
+    def batch_search(query: str, *, hh: bool = False) -> SearchResult:
         try:
             request, names, _ = _parse_request(query)
-            if request.age not in AGE_WINDOWS:
+            if not hh and request.age not in AGE_WINDOWS:
                 raise ValueError("Выберите период: 24 часа, 3 дня или 7 дней.")
             sources = [*select_sources(names), *configured_feeds]
         except ValueError as error:
@@ -175,6 +176,8 @@ def create_app(
         snapshot = search.load(sources, request).snapshot
         if not snapshot.sources_succeeded:
             raise HTTPException(503, "Источники не ответили. Повторите поиск позже.")
+        if hh and not request.source_filter:
+            request = replace(request, source_filter="hh")
         return snapshot.select(replace(request, limit=None), datetime.now(timezone.utc))
 
     app.include_router(mail_routes(
@@ -182,6 +185,7 @@ def create_app(
         telegram_status, alternate=telegram_outgoing,
     ))
     app.include_router(mail_routes(telegram_outgoing, None, "", batch_search, contacts, telegram_status))
+    app.include_router(hh_batch_routes(applications, outgoing, lambda query: batch_search(query, hh=True)))
 
     app.include_router(telegram_auth_routes(telegram))
 

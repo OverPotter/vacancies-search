@@ -45,6 +45,8 @@ def browser_page(site, *, headless):
 
 def open_page(page, url):
     response = page.goto(url, wait_until="domcontentloaded")
+    if response and response.status in (404, 410):
+        raise ValueError(f"Вакансия недоступна (HTTP {response.status}).")
     if response and response.status >= 400:
         raise OSError(f"Сайт HH вернул HTTP {response.status}.")
 
@@ -73,41 +75,50 @@ def vacancy_site(url: str) -> str:
 def send_application(url: str) -> tuple[Job, bool]:
     site = vacancy_site(url)
     with browser_page(site, headless=True) as page:
-        from playwright.sync_api import Error, TimeoutError
+        return submit_application(page, url)
 
-        open_page(page, url)
-        if (urlsplit(page.url).hostname or "").removeprefix("www.") != site:
-            raise ValueError("Сайт перенаправил на другой домен. Проверьте вакансию в браузере.")
 
-        title = page.locator('[data-qa="vacancy-title"]').first
-        company = page.locator('[data-qa="vacancy-company-name"]').first
-        job = Job(
-            "hh", (" ".join(title.inner_text().split()) if title.count() else "")[:500]
-            or f"Вакансия HH №{urlsplit(url).path.strip('/').split('/')[-1]}",
-            (" ".join(company.inner_text().split()) if company.count() else "")[:500], url,
-        )
-        applied = page.get_by_text(APPLIED).filter(visible=True)
-        apply_button = page.locator('[data-qa="vacancy-response-link-top"]').filter(visible=True)
-        signed_out = page.locator('[data-qa~="mainmenu_loginButton"]').filter(visible=True)
-        if signed_out.first.is_visible() or urlsplit(page.url).path.startswith("/account/"):
-            raise ValueError(f"Сессия истекла. Выполните hh-login --site {site}.")
-        try:
-            applied.or_(apply_button).first.wait_for()
-        except TimeoutError as error:
-            raise ValueError("Кнопка отклика недоступна. Проверьте вакансию на сайте HH.") from error
-        if applied.first.is_visible():
-            print("На эту вакансию уже есть отклик.")
-            return job, False
+def submit_application(page, url: str) -> tuple[Job, bool]:
+    site = vacancy_site(url)
+    from playwright.sync_api import Error, TimeoutError
 
-        try:
-            apply_button.click()
-            dialog = page.get_by_role("dialog").filter(has_text="Резюме для отклика", visible=True)
-            confirm = dialog.get_by_role("button", name="Откликнуться", exact=True).filter(visible=True)
-            applied.or_(confirm).first.wait_for()
-            if not applied.first.is_visible():
-                confirm.click()
-                applied.first.wait_for()
-        except Error as error:
-            raise OSError(UNCONFIRMED) from error
+    open_page(page, url)
+    if (urlsplit(page.url).hostname or "").removeprefix("www.") != site:
+        raise ValueError("Сайт перенаправил на другой домен. Проверьте вакансию в браузере.")
+    if urlsplit(page.url).path.startswith("/account/"):
+        raise OSError(f"Сессия истекла. Выполните hh-login --site {site}.")
+    if urlsplit(page.url).path.rstrip("/") != urlsplit(url).path.rstrip("/"):
+        raise ValueError("Сайт перенаправил на другую страницу. Проверьте вакансию в браузере.")
+
+    title = page.locator('[data-qa="vacancy-title"]').first
+    company = page.locator('[data-qa="vacancy-company-name"]').first
+    job = Job(
+        "hh", (" ".join(title.inner_text().split()) if title.count() else "")[:500]
+        or f"Вакансия HH №{urlsplit(url).path.strip('/').split('/')[-1]}",
+        (" ".join(company.inner_text().split()) if company.count() else "")[:500], url,
+    )
+    applied = page.get_by_text(APPLIED).filter(visible=True)
+    apply_button = page.locator('[data-qa="vacancy-response-link-top"]').filter(visible=True)
+    signed_out = page.locator('[data-qa~="mainmenu_loginButton"]').filter(visible=True)
+    if signed_out.first.is_visible():
+        raise OSError(f"Сессия истекла. Выполните hh-login --site {site}.")
+    try:
+        applied.or_(apply_button).first.wait_for()
+    except TimeoutError as error:
+        raise ValueError("Кнопка отклика недоступна. Проверьте вакансию на сайте HH.") from error
+    if applied.first.is_visible():
+        print("На эту вакансию уже есть отклик.")
+        return job, False
+
+    try:
+        apply_button.click()
+        dialog = page.get_by_role("dialog").filter(has_text="Резюме для отклика", visible=True)
+        confirm = dialog.get_by_role("button", name="Откликнуться", exact=True).filter(visible=True)
+        applied.or_(confirm).first.wait_for()
+        if not applied.first.is_visible():
+            confirm.click()
+            applied.first.wait_for()
+    except Error as error:
+        raise OSError(UNCONFIRMED) from error
     print("Сайт подтвердил отклик.")
     return job, True
