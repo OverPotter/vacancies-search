@@ -23,7 +23,7 @@ def browser_page(site, *, headless):
 
     profile = PROFILE / site
     if headless and not profile.is_dir():
-        raise ValueError(f"Сначала войдите на сайт: python3 vacancies_search.py hh-login --site {site}")
+        raise ValueError(f"Сначала войдите на {site} через раздел откликов HH.")
     PROFILE.mkdir(mode=0o700, parents=True, exist_ok=True)
     profile.mkdir(mode=0o700, exist_ok=True)
     with sync_playwright() as playwright:
@@ -63,6 +63,17 @@ def login(site):
     print("Профиль сохранён для следующих откликов.")
 
 
+def connect_account(site: str) -> None:
+    from playwright.sync_api import TimeoutError
+
+    with browser_page(site, headless=False) as page:
+        open_page(page, f"https://{site}/applicant/resumes")
+        try:
+            page.get_by_role("heading", name="Мои резюме", exact=True).wait_for(timeout=300000)
+        except TimeoutError as error:
+            raise OSError("Вход в HH не завершён. Откройте окно входа ещё раз.") from error
+
+
 def vacancy_site(url: str) -> str:
     from_site = urlsplit(url)
     site = (from_site.hostname or "").removeprefix("www.")
@@ -86,7 +97,7 @@ def submit_application(page, url: str) -> tuple[Job, bool]:
     if (urlsplit(page.url).hostname or "").removeprefix("www.") != site:
         raise ValueError("Сайт перенаправил на другой домен. Проверьте вакансию в браузере.")
     if urlsplit(page.url).path.startswith("/account/"):
-        raise OSError(f"Сессия истекла. Выполните hh-login --site {site}.")
+        raise OSError(f"Сессия истекла. Войдите на {site} через раздел откликов HH.")
     if urlsplit(page.url).path.rstrip("/") != urlsplit(url).path.rstrip("/"):
         raise ValueError("Сайт перенаправил на другую страницу. Проверьте вакансию в браузере.")
 
@@ -101,7 +112,7 @@ def submit_application(page, url: str) -> tuple[Job, bool]:
     apply_button = page.locator('[data-qa="vacancy-response-link-top"]').filter(visible=True)
     signed_out = page.locator('[data-qa~="mainmenu_loginButton"]').filter(visible=True)
     if signed_out.first.is_visible():
-        raise OSError(f"Сессия истекла. Выполните hh-login --site {site}.")
+        raise OSError(f"Сессия истекла. Войдите на {site} через раздел откликов HH.")
     try:
         applied.or_(apply_button).first.wait_for()
     except TimeoutError as error:

@@ -1,5 +1,6 @@
 from dataclasses import replace
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import json
 from pathlib import Path
@@ -183,6 +184,54 @@ class EntryPointTests(TestCase):
         self.assertEqual(error.exception.code, 2)
         self.assertEqual([call.args for call in submit.call_args_list], [(page, urls[0]), (page, urls[1])])
         self.assertEqual(json.loads(request.call_args.args[0].data)["url"], urls[0])
+
+    def test_hh_dashboard_send_uses_only_the_confirmed_period_and_claims_once(self):
+        from vacancies_search.presentation.hh_worker import process
+
+        recent = replace(BASE_JOB, source="hh", url="https://hh.ru/vacancy/1",
+                         published_at=datetime.now(timezone.utc) - timedelta(hours=2))
+        older = replace(recent, url="https://hh.ru/vacancy/2", published_at=recent.published_at - timedelta(days=2))
+        worker_headers = {"Authorization": "Bearer worker-test"}
+        path = "/api/hh/batch"
+        with patch.dict("os.environ", {"HH_WORKER_TOKEN": "worker-test"}):
+            app = create_app(self.path, service_factory=lambda _: SearchService([FakeSource([recent, older])]))
+        with TestClient(app, base_url="http://localhost") as client:
+            short = client.post(path + "/preview?source=hh&age=24h").raise_for_status().json()
+            long = client.post(path + "/preview?source=hh&age=7d").raise_for_status().json()
+            self.assertEqual([item["url"] for item in short["items"]], [recent.url])
+            self.assertEqual(len(long["items"]), 2)
+            send = f"{path}/{short['id']}/send"
+            self.assertEqual(client.post(send).status_code, 503)
+            self.assertEqual(client.post(path + "/worker/claim").status_code, 403)
+            self.assertIsNone(client.post(path + "/worker/claim", headers=worker_headers).json())
+            self.assertEqual(client.post(send, headers={"Origin": "https://external.test"}).status_code, 403)
+            self.assertEqual(client.post(send).raise_for_status().json()["id"], short["id"])
+            self.assertEqual(client.post(f"{path}/{long['id']}/send").status_code, 409)
+            task = client.post(path + "/worker/claim", headers=worker_headers).raise_for_status().json()
+            self.assertEqual(task["urls"], [recent.url])
+            self.assertIsNone(client.post(path + "/worker/claim", headers=worker_headers).json())
+
+            def update(state, sent, skipped, processed, error=""):
+                client.put(f"{path}/worker/{task['id']}", headers=worker_headers, json=dict(
+                    state=state, sent=sent, skipped=skipped, processed=processed, error=error,
+                )).raise_for_status()
+
+            def record(_, job, automatic):
+                client.put("/api/applications", json=dict(
+                    url=job.url, title=job.title, source="hh", channel="hh", automatic=automatic,
+                )).raise_for_status()
+
+            from contextlib import nullcontext
+            with patch("vacancies_search.presentation.hh_worker.browser_page", return_value=nullcontext(object())), patch(
+                "vacancies_search.presentation.hh_worker.submit_application", return_value=(recent, True),
+            ) as apply, patch("vacancies_search.presentation.hh_worker.record_hh_application", side_effect=record):
+                process(task, "http://localhost", update)
+            apply.assert_called_once()
+            status = client.get(path + "/status").raise_for_status().json()["task"]
+            self.assertEqual((status["state"], status["sent"], status["processed"]), ("done", 1, 1))
+            self.assertEqual(client.get("/api/applications").json()[0]["url"], recent.url)
+            self.assertEqual(client.post(send).raise_for_status().json()["id"], short["id"])
+            self.assertIsNone(client.post(path + "/worker/claim", headers=worker_headers).json())
 
     def test_invalid_queries_and_total_failure(self):
         for query in ("age=year", "limit=-1", "source=nonexistent", "rss=https://example.test", "age=7d&age=3d", "page=0"):

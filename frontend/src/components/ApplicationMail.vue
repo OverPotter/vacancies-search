@@ -378,7 +378,7 @@ async function cancel(id: string, target: DeliveryChannel) {
       </div>
       <div class="mail-actions">
         <button class="button" type="button" :disabled="working" @click="job = null; startEditor()">Редактировать шаблон</button>
-        <button class="button primary" type="button" :aria-expanded="hhBatchOpen" :disabled="working"
+        <button class="button" type="button" :aria-expanded="hhBatchOpen" :disabled="working"
           :aria-controls="hhBatchOpen ? 'hh-batch' : undefined"
           @click="toggleHhBatch">Откликнуться на все вакансии HH</button>
         <button class="button" type="button" :aria-expanded="batchOpen && batchMode === 'mail'" :disabled="working"
@@ -387,7 +387,8 @@ async function cancel(id: string, target: DeliveryChannel) {
           @click="toggleBatch('telegram')">Откликнуться всем в Telegram</button>
       </div>
     </header>
-    <HeadHunterBatch v-if="hhBatchOpen" :query="props.query" :search-busy="props.searchBusy" :snapshot-at="props.snapshotAt" />
+    <HeadHunterBatch v-if="hhBatchOpen" :query="props.query" :search-busy="props.searchBusy" :snapshot-at="props.snapshotAt"
+      @sent="emit('sent')" />
     <TelegramConnection :delivery-ready="telegramBox?.ready" @connected="refreshMailbox" />
     <div v-if="mailboxError" class="journal-message">
       <p role="alert">{{ mailboxError }}</p>

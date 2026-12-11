@@ -26,6 +26,7 @@ from vacancies_search.domain.policies import geographic_location
 from vacancies_search.infrastructure.catalog import DEFAULT_SOURCES, custom_feeds, select_sources
 from vacancies_search.infrastructure.job_boards import hh_default_areas
 from vacancies_search.infrastructure.sqlite_applications import SqliteApplications
+from vacancies_search.infrastructure.sqlite_hh_queue import HhQueue
 from vacancies_search.infrastructure.sqlite_cache import SqliteSnapshotCache
 from vacancies_search.infrastructure.sqlite_mail import SqliteMail
 from vacancies_search.infrastructure.smtp_delivery import SmtpSettings
@@ -185,7 +186,7 @@ def create_app(
         telegram_status, alternate=telegram_outgoing,
     ))
     app.include_router(mail_routes(telegram_outgoing, None, "", batch_search, contacts, telegram_status))
-    app.include_router(hh_batch_routes(applications, outgoing, lambda query: batch_search(query, hh=True)))
+    app.include_router(hh_batch_routes(applications, outgoing, lambda query: batch_search(query, hh=True), HhQueue(cache_path)))
 
     app.include_router(telegram_auth_routes(telegram))
 

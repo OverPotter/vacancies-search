@@ -119,7 +119,7 @@ def record_hh_application(dashboard: str, job: Job, automatic: bool) -> None:
             if response.status != 200:
                 raise OSError("Журнал вернул неожиданный ответ.")
     except OSError as error:
-        raise OSError("HH подтвердил отклик, но журнал недоступен. Запустите дашборд и повторите команду для записи.") from error
+        raise OSError("HH подтвердил отклик, но журнал недоступен. Проверьте раздел «Отклики» на сайте HH.") from error
 
 
 def hh_batch_command(args: argparse.Namespace) -> int:

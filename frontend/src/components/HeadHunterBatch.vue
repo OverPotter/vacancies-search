@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import type { Age } from '../search'
 
 interface Preview {
   id: string | null
@@ -7,82 +8,161 @@ interface Preview {
   skipped: number
   source_error: string
 }
+interface Task {
+  id: string
+  kind: 'send' | 'connect'
+  state: 'queued' | 'running' | 'done' | 'failed'
+  sent: number
+  skipped: number
+  processed: number
+  total: number
+  error: string
+}
 
 const props = defineProps<{ query: string; searchBusy: boolean; snapshotAt?: string }>()
+const emit = defineEmits<{ sent: [] }>()
+const api = '/api/hh/batch'
+const period = shallowRef<Age>('24h')
 const preview = shallowRef<Preview | null>(null)
-const busy = shallowRef(false)
-const error = shallowRef('')
-const copied = shallowRef(false)
+const task = shallowRef<Task | null>(null)
+const online = shallowRef<boolean | null>(null)
+const preparing = shallowRef(false)
+const starting = shallowRef(false)
+const previewError = shallowRef('')
+const actionError = shallowRef('')
+const submittedId = shallowRef('')
+const active = computed(() => task.value?.state === 'queued' || task.value?.state === 'running')
 const sites = computed(() => [...new Set(preview.value?.items.map(item => new URL(item.url).hostname.replace(/^www\./, '')))])
-const command = computed(() => preview.value?.id
-  ? `vacancies-search hh-apply-batch ${preview.value.id} --dashboard '${window.location.origin}'` : '')
+const previewQuery = computed(() => {
+  if (!props.query) return ''
+  const query = new URLSearchParams(props.query)
+  query.set('age', period.value)
+  return query.toString()
+})
+let timer: number | undefined
+let mounted = false
+let previewRequest: AbortController | undefined
 
-watch(() => [props.query, props.searchBusy, props.snapshotAt] as const, async ([query, searching], _, onCleanup) => {
-  const controller = new AbortController()
-  onCleanup(() => controller.abort())
+async function json<T>(path: string, method = 'GET', signal?: AbortSignal): Promise<T> {
+  const response = await fetch(api + path, { method, signal, cache: 'no-store' })
+  const data = await response.json()
+  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Не удалось выполнить действие HH.')
+  return data
+}
+
+watch([previewQuery, () => props.snapshotAt, () => props.searchBusy], () => {
+  previewRequest?.abort()
   preview.value = null
-  error.value = ''
-  copied.value = false
-  busy.value = Boolean(query && !searching)
-  if (!busy.value) return
-  try {
-    const response = await fetch('/api/hh/batch/preview?' + query, {
-      method: 'POST', signal: controller.signal,
-    })
-    const data = await response.json()
-    if (controller.signal.aborted) return
-    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Не удалось подготовить список HH.')
-    preview.value = data
-  } catch (reason) {
-    if (!controller.signal.aborted) error.value = reason instanceof Error ? reason.message : 'Не удалось подготовить список HH.'
-  } finally {
-    if (!controller.signal.aborted) busy.value = false
-  }
+  preparing.value = false
+  previewError.value = ''
+  void prepare()
 }, { immediate: true })
 
-async function copyCommand() {
+async function prepare() {
+  if (!previewQuery.value || preparing.value || props.searchBusy) return
+  const controller = new AbortController()
+  previewRequest?.abort()
+  previewRequest = controller
+  preparing.value = true
+  previewError.value = ''
+  actionError.value = ''
   try {
-    await navigator.clipboard.writeText(command.value)
-    copied.value = true
-  } catch {
-    error.value = 'Не удалось скопировать. Команду можно выделить вручную.'
+    const result = await json<Preview>('/preview?' + previewQuery.value, 'POST', controller.signal)
+    if (!controller.signal.aborted) preview.value = result
+  } catch (reason) {
+    if (!controller.signal.aborted) previewError.value = reason instanceof Error ? reason.message : 'Не удалось подготовить список HH.'
+  } finally {
+    if (!controller.signal.aborted) preparing.value = false
   }
 }
+
+async function refreshStatus() {
+  try {
+    const result = await json<{ online: boolean; task: Task | null }>('/status')
+    if (!mounted) return
+    online.value = result.online
+    const previous = task.value
+    task.value = result.task
+    if (previous && result.task?.kind === 'send' && result.task.id === previous.id &&
+        (previous.state === 'queued' || previous.state === 'running') &&
+        (result.task.state === 'done' || result.task.state === 'failed') && result.task.processed > 0) emit('sent')
+  } catch {
+    if (mounted) online.value = false
+  }
+}
+
+async function poll() {
+  await refreshStatus()
+  if (mounted) timer = window.setTimeout(poll, 1800)
+}
+
+async function start(path: string) {
+  if (!online.value || active.value || starting.value) return
+  starting.value = true
+  actionError.value = ''
+  try {
+    const result = await json<{ id: string }>(path, 'POST')
+    if (path.endsWith('/send')) submittedId.value = result.id
+    await refreshStatus()
+  } catch (reason) {
+    actionError.value = reason instanceof Error ? reason.message : 'Не удалось запустить действие HH.'
+  } finally {
+    starting.value = false
+  }
+}
+
+onMounted(() => { mounted = true; void poll() })
+onUnmounted(() => {
+  mounted = false
+  previewRequest?.abort()
+  window.clearTimeout(timer)
+})
 </script>
 
 <template>
-  <section id="hh-batch" class="mail-form mail-batch" aria-labelledby="hh-batch-title" :aria-busy="busy || props.searchBusy">
-    <h3 id="hh-batch-title">Откликнуться на все вакансии HH</h3>
-    <p>В список входят вакансии HH со всех страниц текущей выдачи. Для отклика используется резюме по умолчанию в аккаунте HH.</p>
-    <p v-if="busy || props.searchBusy" role="status">Готовим список вакансий HH…</p>
-    <p v-else-if="!props.query">Сначала выполните поиск вакансий.</p>
-    <p v-if="error" class="application-error" role="alert">{{ error }}</p>
+  <section id="hh-batch" class="mail-form mail-batch" aria-labelledby="hh-batch-title" :aria-busy="preparing || starting">
+    <h3 id="hh-batch-title">Отклики на вакансии HH</h3>
+    <p>Вакансии со всех страниц поиска. Используется резюме по умолчанию в аккаунте HH.</p>
+    <label>Период публикации
+      <select v-model="period" :disabled="active || starting">
+        <option value="24h">Последние 24 часа</option>
+        <option value="3d">Последние 3 дня</option>
+        <option value="7d">Последние 7 дней</option>
+        <option value="all">За всё время</option>
+      </select>
+    </label>
+    <p v-if="preparing" role="status">Готовим список вакансий…</p>
+    <p v-else-if="!props.query && !props.searchBusy">Сначала выполните поиск вакансий.</p>
+    <div v-if="previewError">
+      <p class="application-error" role="alert">{{ previewError }}</p>
+      <button class="button" type="button" @click="prepare">Повторить</button>
+    </div>
     <template v-if="preview">
       <p role="status">Вакансий для отклика: {{ preview.items.length }}. Уже в журнале или очереди: {{ preview.skipped }}.</p>
       <p v-if="preview.source_error" role="status">Выдача HH может быть неполной. {{ preview.source_error }}</p>
-      <template v-if="command">
-        <details class="application-list batch-recipients">
-          <summary>Список вакансий</summary>
-          <ul class="mail-batch-list">
-            <li v-for="item in preview.items" :key="item.url">
-              <a :href="item.url" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
-              <span v-if="item.company"> · {{ item.company }}</span>
-            </li>
-          </ul>
-        </details>
-        <p>При первом запуске войдите в аккаунт через <code v-for="site in sites" :key="site" class="hh-login-command">vacancies-search hh-login --site {{ site }}</code>.</p>
-        <p>Запуск команды в терминале подтверждает отправку по всему списку.</p>
-        <code>{{ command }}</code>
-        <div class="mail-actions">
-          <button type="button" class="button primary" @click="copyCommand">Скопировать команду отклика</button>
-          <span v-if="copied" role="status">Скопировано</span>
-        </div>
-      </template>
+      <details v-if="preview.items.length" class="application-list batch-recipients">
+        <summary>Список вакансий</summary>
+        <ul class="mail-batch-list">
+          <li v-for="item in preview.items" :key="item.url">
+            <a :href="item.url" target="_blank" rel="noopener noreferrer">{{ item.title }}</a>
+            <span v-if="item.company"> · {{ item.company }}</span>
+          </li>
+        </ul>
+      </details>
+      <div v-if="preview.id" class="mail-actions">
+        <button class="button primary" type="button" :disabled="!online || active || starting || props.searchBusy || submittedId === preview.id"
+          @click="start('/' + preview.id + '/send')">Отправить · {{ preview.items.length }}</button>
+        <button v-for="site in sites" :key="site" class="button" type="button" :disabled="!online || active || starting"
+          @click="start('/connect/' + site)">Войти на {{ site }}</button>
+      </div>
     </template>
+    <p v-if="online === false" role="status">Локальный обработчик HH отключён.</p>
+    <p v-if="actionError || task?.error" class="application-error" role="alert">{{ actionError || task?.error }}</p>
+    <p v-if="task?.kind === 'connect' && active" role="status">Войдите в аккаунт в открывшемся окне браузера.</p>
+    <p v-else-if="task?.kind === 'connect' && task.state === 'done'" role="status">Вход в HH подтверждён.</p>
+    <p v-else-if="task?.kind === 'send'" role="status">
+      {{ active ? 'Отправляем отклики.' : task.state === 'done' ? 'Отправка завершена.' : 'Отправка остановлена.' }}
+      Обработано: {{ task.processed }} из {{ task.total }}. Отправлено: {{ task.sent }}. Пропущено: {{ task.skipped }}.
+    </p>
   </section>
 </template>
-
-<style scoped>
-code { overflow-wrap: anywhere; }
-.hh-login-command { margin-inline-start: .4em; }
-</style>
