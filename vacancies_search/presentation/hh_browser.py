@@ -67,7 +67,7 @@ def connect_account(site: str) -> None:
     from playwright.sync_api import TimeoutError
 
     with browser_page(site, headless=False) as page:
-        open_page(page, f"https://{site}/applicant/resumes")
+        open_page(page, f"https://{site}/account/login?backurl=%2Fapplicant%2Fresumes")
         try:
             page.get_by_role("heading", name="Мои резюме", exact=True).wait_for(timeout=300000)
         except TimeoutError as error:
