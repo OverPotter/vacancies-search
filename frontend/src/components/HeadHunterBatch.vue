@@ -7,6 +7,7 @@ interface Preview {
   items: Array<{ title: string; company: string; url: string }>
   skipped: number
   source_error: string
+  letter: string
 }
 interface Task {
   id: string
@@ -24,6 +25,7 @@ const emit = defineEmits<{ sent: [] }>()
 const api = '/api/hh/batch'
 const period = shallowRef<Age>('24h')
 const preview = shallowRef<Preview | null>(null)
+const letter = shallowRef<string | null>(null)
 const task = shallowRef<Task | null>(null)
 const online = shallowRef<boolean | null>(null)
 const preparing = shallowRef(false)
@@ -43,8 +45,11 @@ let timer: number | undefined
 let mounted = false
 let previewRequest: AbortController | undefined
 
-async function json<T>(path: string, method = 'GET', signal?: AbortSignal): Promise<T> {
-  const response = await fetch(api + path, { method, signal, cache: 'no-store' })
+async function json<T>(path: string, method = 'GET', signal?: AbortSignal, body?: { letter: string }): Promise<T> {
+  const response = await fetch(api + path, {
+    method, signal, cache: 'no-store',
+    ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  })
   const data = await response.json()
   if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Не удалось выполнить действие HH.')
   return data
@@ -68,7 +73,10 @@ async function prepare() {
   actionError.value = ''
   try {
     const result = await json<Preview>('/preview?' + previewQuery.value, 'POST', controller.signal)
-    if (!controller.signal.aborted) preview.value = result
+    if (!controller.signal.aborted) {
+      preview.value = result
+      letter.value ??= result.letter
+    }
   } catch (reason) {
     if (!controller.signal.aborted) previewError.value = reason instanceof Error ? reason.message : 'Не удалось подготовить список HH.'
   } finally {
@@ -103,8 +111,9 @@ async function start(path: string) {
   starting.value = true
   actionError.value = ''
   try {
-    const result = await json<{ id: string }>(path, 'POST')
-    if (path.endsWith('/send')) submittedId.value = result.id
+    const sending = path.endsWith('/send')
+    const result = await json<{ id: string }>(path, 'POST', undefined, sending ? { letter: letter.value?.trim() ?? '' } : undefined)
+    if (sending) submittedId.value = result.id
     await refreshStatus()
   } catch (reason) {
     actionError.value = reason instanceof Error ? reason.message : 'Не удалось запустить действие HH.'
@@ -151,8 +160,12 @@ onUnmounted(() => {
           </li>
         </ul>
       </details>
+      <label v-if="preview.id">Сопроводительное письмо
+        <small>Дашборд подставит название вакансии вместо <code v-text="'{vacancy}'" />.</small>
+        <textarea v-model="letter" rows="6" maxlength="1800" required :disabled="active || starting" />
+      </label>
       <div v-if="preview.id" class="mail-actions">
-        <button class="button primary" type="button" :disabled="!online || active || starting || preparing || props.searchBusy || submittedId === preview.id"
+        <button class="button primary" type="button" :disabled="!online || active || starting || preparing || props.searchBusy || !letter?.trim() || submittedId === preview.id"
           @click="start('/' + preview.id + '/send')">Отправить · {{ preview.items.length }}</button>
         <button v-for="site in sites" :key="site" class="button" type="button" :disabled="!online || active || starting"
           @click="start('/connect/' + site)">Войти на {{ site }}</button>

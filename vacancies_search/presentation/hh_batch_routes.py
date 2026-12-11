@@ -2,12 +2,13 @@ from datetime import datetime, timezone
 from os import getenv
 from secrets import compare_digest
 from time import monotonic
-from typing import Literal
+from typing import Literal, Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from vacancies_search.domain.mail import DEFAULT_HH_BODY
 from vacancies_search.presentation.hh_browser import vacancy_site
 from vacancies_search.presentation.mail_routes import local_mail_request
 
@@ -26,6 +27,10 @@ class WorkerResult(BaseModel):
     skipped: int = Field(ge=0)
     processed: int = Field(ge=0)
     error: str = Field(default="", max_length=500)
+
+
+class HhSend(BaseModel):
+    letter: str = Field(max_length=1800)
 
 
 def hh_batch_routes(applications, outgoing, search, queue) -> APIRouter:
@@ -69,7 +74,8 @@ def hh_batch_routes(applications, outgoing, search, queue) -> APIRouter:
                 continue
             items.append({"title": job.title, "company": job.company, "url": job.url})
         plan = applications.save_hh_preview([item["url"] for item in items], datetime.now(timezone.utc)) if items else None
-        return {"id": plan, "items": items, "skipped": skipped, "source_error": result.source_errors.get("hh", "")}
+        return {"id": plan, "items": items, "skipped": skipped, "source_error": result.source_errors.get("hh", ""),
+                "letter": DEFAULT_HH_BODY}
 
     def remaining_plan(identifier: str):
         urls = applications.hh_preview(identifier, datetime.now(timezone.utc))
@@ -80,14 +86,17 @@ def hh_batch_routes(applications, outgoing, search, queue) -> APIRouter:
         return {"urls": remaining, "skipped": len(urls) - len(remaining)}
 
     @router.post("/{identifier}/send", status_code=202)
-    def send(identifier: str):
+    def send(identifier: str, data: Optional[HhSend] = None):
+        letter = data.letter.strip() if data is not None else DEFAULT_HH_BODY
+        if not letter:
+            raise HTTPException(422, "Добавьте сопроводительное письмо для откликов HH.")
         current = queue.status(identifier)
         if current:
             return {"id": identifier}
         plan = remaining_plan(identifier)
         if not plan["urls"]:
             raise HTTPException(409, "Все вакансии из списка уже обработаны.")
-        return start("send", plan, identifier)
+        return start("send", {**plan, "letter": letter}, identifier)
 
     @router.post("/connect/{site}", status_code=202)
     def connect(site: Literal["hh.ru", "rabota.by"]):

@@ -2,7 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from vacancies_search.infrastructure.browser_apply import Candidate, fill_form, form_url, submit_form
 
@@ -14,7 +14,7 @@ class BrowserApplyTests(TestCase):
         except ModuleNotFoundError:
             self.skipTest("Установите зависимости '.[browser]'")
 
-        from vacancies_search.presentation.hh_browser import connect_account, dashboard_pages, open_page
+        from vacancies_search.presentation.hh_browser import HhVerificationRequired, connect_account, dashboard_pages, submit_application
 
         with sync_playwright() as runtime:
             if not Path(runtime.chromium.executable_path).exists():
@@ -23,6 +23,8 @@ class BrowserApplyTests(TestCase):
         def launch_in_test(runtime, site, *, headless):
             self.assertFalse(headless)
             return runtime.chromium.launch_persistent_context(Path(directory) / site, headless=True)
+
+        sent_letters = []
 
         def respond(route):
             path = urlsplit(route.request.url).path
@@ -34,9 +36,36 @@ class BrowserApplyTests(TestCase):
                 )
             elif "test_login=ok" not in route.request.all_headers().get("cookie", ""):
                 route.fulfill(status=403)
+            elif path == "/applicant/resumes":
+                route.fulfill(content_type="text/html; charset=utf-8", body="<h1>Мои резюме</h1>")
+            elif path == "/applicant/vacancy_response/popup":
+                sent_letters.append(parse_qs(route.request.post_data or "").get("letter"))
+                route.fulfill(body="OK")
+            elif path == "/vacancy/456":
+                route.fulfill(content_type="text/html; charset=utf-8", body="""
+                    <button data-qa="vacancy-response-link-top" onclick="
+                        fetch('/applicant/vacancy_response/popup', {method:'POST', body:'vacancyId=456'})
+                            .catch(() => document.getElementById('error').hidden = false)
+                    ">Откликнуться</button>
+                    <p hidden id="error" data-qa="vacancy-response-error-notification">Ошибка</p>
+                """)
+            elif path == "/vacancy/789":
+                route.fulfill(content_type="text/html; charset=utf-8", body="<h1>Подтвердите, что вы не робот</h1>")
             else:
-                heading = "Мои резюме" if path == "/applicant/resumes" else "Тестовая вакансия"
-                route.fulfill(content_type="text/html; charset=utf-8", body=f"<h1>{heading}</h1>")
+                route.fulfill(content_type="text/html; charset=utf-8", body="""
+                    <h1 data-qa="vacancy-title">Тестовая вакансия</h1>
+                    <button data-qa="vacancy-response-link-top" onclick="document.querySelector('form').hidden = false">
+                        Откликнуться
+                    </button>
+                    <button data-qa="vacancy-response-link-top">Откликнуться</button>
+                    <form hidden onsubmit="event.preventDefault(); fetch('/applicant/vacancy_response/popup', {
+                        method: 'POST', body: new URLSearchParams(new FormData(this))
+                    }).then(() => document.getElementById('sent').hidden = false)">
+                        <textarea name="letter" data-qa="vacancy-response-popup-form-letter-input"></textarea>
+                        <button data-qa="vacancy-response-submit-popup">Отправить</button>
+                    </form>
+                    <p hidden id="sent">Вы откликнулись</p>
+                """)
 
         with TemporaryDirectory() as directory, patch(
             "vacancies_search.presentation.hh_browser.launch_context", side_effect=launch_in_test,
@@ -46,9 +75,15 @@ class BrowserApplyTests(TestCase):
                     login_page.context.route("https://hh.ru/**", respond)
                     connect_account(login_page, "hh.ru")
                 with page_for("hh.ru") as vacancy_page:
-                    open_page(vacancy_page, "https://hh.ru/vacancy/123")
+                    job, sent = submit_application(vacancy_page, "https://hh.ru/vacancy/123", letter="Отклик на «{vacancy}»")
                     self.assertIs(vacancy_page, login_page)
-                    self.assertEqual(vacancy_page.get_by_role("heading").inner_text(), "Тестовая вакансия")
+                    self.assertEqual(job.title, "Тестовая вакансия")
+                    self.assertTrue(sent)
+                    with self.assertRaisesRegex(ValueError, "без письма"):
+                        submit_application(vacancy_page, "https://hh.ru/vacancy/456")
+                    with self.assertRaisesRegex(HhVerificationRequired, "CAPTCHA"):
+                        submit_application(vacancy_page, "https://hh.ru/vacancy/789")
+                self.assertEqual(sent_letters, [["Отклик на «Тестовая вакансия»"]])
                 launch.assert_called_once()
                 login_page.context.close()
                 with page_for("hh.ru") as reopened:

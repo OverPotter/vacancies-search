@@ -1,17 +1,26 @@
 from __future__ import annotations
 
+import json
 import re
 from contextlib import closing, contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote_plus, urlsplit
 
+from vacancies_search.domain.mail import DEFAULT_HH_BODY, render_template
 from vacancies_search.domain.models import Job
 
 
 SITES = ("hh.ru", "rabota.by")
 PROFILE = Path.home() / ".vacancies-search" / "hh-browser"
-APPLIED = re.compile(r"^(Вы откликнулись|Ваш отклик отправлен работодателю|Вы уже откликались на эту вакансию)$")
+APPLIED = re.compile(r"^(Вы откликнулись|Ваш отклик отправлен работодателю|Вы уже откликались на эту вакансию|Резюме доставлено|Отклик отправлен)$")
 UNCONFIRMED = "HH не подтвердил отклик. Проверьте раздел «Отклики» на сайте перед повторным запуском."
+NO_LETTER_FORM = "HH предложил быстрый отклик без письма или дополнительную анкету. Вакансия пропущена."
+LETTER_INPUT = 'textarea[data-qa="vacancy-response-popup-form-letter-input"], [data-qa="vacancy-response-popup-form-letter-input"] textarea'
+RESPONSE_ROUTE = re.compile(r"^https://(?:www\.)?(?:hh\.ru|rabota\.by)/applicant/vacancy_response(?:[/?]|$|_)")
+
+
+class HhVerificationRequired(OSError):
+    pass
 
 
 @contextmanager
@@ -84,8 +93,8 @@ def dashboard_pages():
                 context.close()
 
 
-def open_page(page, url):
-    response = page.goto(url, wait_until="domcontentloaded")
+def open_page(page, url, *, wait_until="domcontentloaded"):
+    response = page.goto(url, wait_until=wait_until, timeout=30000)
     if response and response.status in (404, 410):
         raise ValueError(f"Вакансия недоступна (HTTP {response.status}).")
     if response and response.status >= 400:
@@ -107,7 +116,7 @@ def login(site):
 def connect_account(page, site: str) -> None:
     from playwright.sync_api import TimeoutError
 
-    open_page(page, f"https://{site}/account/login?backurl=%2Fapplicant%2Fresumes")
+    open_page(page, f"https://{site}/account/login?backurl=%2Fapplicant%2Fresumes", wait_until="commit")
     try:
         page.get_by_role("heading", name="Мои резюме", exact=True).wait_for(timeout=300000)
     except TimeoutError as error:
@@ -129,17 +138,43 @@ def send_application(url: str) -> tuple[Job, bool]:
         return submit_application(page, url)
 
 
-def submit_application(page, url: str) -> tuple[Job, bool]:
+def captcha_check(page):
+    return page.locator('iframe[src*="captcha"], [data-qa*="captcha"]').filter(visible=True).or_(
+        page.get_by_text(re.compile(r"^(Пройдите проверку|Подтвердите, что вы не робот|Я не робот)$", re.IGNORECASE)).filter(visible=True),
+    ).first
+
+
+def check_captcha(page):
+    if captcha_check(page).is_visible():
+        page.bring_to_front()
+        raise HhVerificationRequired("HH запросил CAPTCHA. Пройдите её в открытом окне и повторите отправку из дашборда.")
+
+
+def submit_application(page, url: str, *, letter: str = DEFAULT_HH_BODY, preloaded: bool = False) -> tuple[Job, bool]:
     site = vacancy_site(url)
     from playwright.sync_api import Error, TimeoutError
 
-    open_page(page, url)
+    if not preloaded:
+        open_page(page, url, wait_until="commit")
     if (urlsplit(page.url).hostname or "").removeprefix("www.") != site:
         raise ValueError("Сайт перенаправил на другой домен. Проверьте вакансию в браузере.")
     if urlsplit(page.url).path.startswith("/account/"):
         raise OSError(f"HH запросил авторизацию. Войдите на {site} через раздел откликов HH.")
     if urlsplit(page.url).path.rstrip("/") != urlsplit(url).path.rstrip("/"):
         raise ValueError("Сайт перенаправил на другую страницу. Проверьте вакансию в браузере.")
+
+    applied = page.get_by_text(APPLIED).filter(visible=True).or_(
+        page.locator('[data-qa="vacancy-response-success-standard-notification"]').filter(visible=True),
+    ).first
+    apply_button = page.locator('[data-qa="vacancy-response-link-top"]').filter(visible=True).first
+    signed_out = page.locator('[data-qa~="mainmenu_loginButton"]').filter(visible=True)
+    try:
+        applied.or_(apply_button).or_(signed_out).or_(captcha_check(page)).first.wait_for(timeout=30000)
+    except TimeoutError as error:
+        raise ValueError("Кнопка отклика недоступна. Проверьте вакансию на сайте HH.") from error
+    check_captcha(page)
+    if signed_out.first.is_visible():
+        raise OSError(f"HH запросил авторизацию. Войдите на {site} через раздел откликов HH.")
 
     title = page.locator('[data-qa="vacancy-title"]').first
     company = page.locator('[data-qa="vacancy-company-name"]').first
@@ -148,28 +183,68 @@ def submit_application(page, url: str) -> tuple[Job, bool]:
         or f"Вакансия HH №{urlsplit(url).path.strip('/').split('/')[-1]}",
         (" ".join(company.inner_text().split()) if company.count() else "")[:500], url,
     )
-    applied = page.get_by_text(APPLIED).filter(visible=True)
-    apply_button = page.locator('[data-qa="vacancy-response-link-top"]').filter(visible=True)
-    signed_out = page.locator('[data-qa~="mainmenu_loginButton"]').filter(visible=True)
-    if signed_out.first.is_visible():
-        raise OSError(f"HH запросил авторизацию. Войдите на {site} через раздел откликов HH.")
-    try:
-        applied.or_(apply_button).first.wait_for()
-    except TimeoutError as error:
-        raise ValueError("Кнопка отклика недоступна. Проверьте вакансию на сайте HH.") from error
-    if applied.first.is_visible():
+    if applied.is_visible():
         print("На эту вакансию уже есть отклик.")
         return job, False
 
+    _, body = render_template({"subject": "", "body": letter}, job)
+    body = body.strip()
+    if not body:
+        raise ValueError("Добавьте сопроводительное письмо для отклика HH.")
+    send_requested = False
+    confirmed = False
+    blocked = False
+
+    def require_letter(route):
+        nonlocal blocked
+        if route.request.method not in {"POST", "PUT", "PATCH"}:
+            route.fallback()
+            return
+        payload = route.request.post_data or ""
+        if send_requested and any(text in payload for text in (
+            body, body.replace("\n", "\r\n"), quote_plus(body), quote_plus(body.replace("\n", "\r\n")),
+            json.dumps(body)[1:-1], json.dumps(body, ensure_ascii=False)[1:-1],
+        )):
+            route.fallback()
+            return
+        blocked = True
+        route.abort()
+
+    page.unroute(RESPONSE_ROUTE)
+    page.route(RESPONSE_ROUTE, require_letter)
     try:
-        apply_button.click()
-        dialog = page.get_by_role("dialog").filter(has_text="Резюме для отклика", visible=True)
-        confirm = dialog.get_by_role("button", name="Откликнуться", exact=True).filter(visible=True)
-        applied.or_(confirm).first.wait_for()
-        if not applied.first.is_visible():
-            confirm.click()
-            applied.first.wait_for()
+        apply_button.click(timeout=30000)
+        confirm = page.locator('[data-qa="vacancy-response-submit-popup"]').filter(visible=True).first
+        field = page.locator(LETTER_INPUT).filter(visible=True).first
+        add_letter = page.locator('[data-qa="add-cover-letter"], [data-qa="vacancy-response-letter-toggle"]').filter(visible=True).first
+        error_notice = page.locator('[data-qa="vacancy-response-error-notification"]').filter(visible=True).first
+        field.or_(add_letter).or_(error_notice).or_(captcha_check(page)).first.wait_for(timeout=35000)
+        check_captcha(page)
+        if blocked or error_notice.is_visible():
+            raise ValueError(NO_LETTER_FORM)
+        if add_letter.is_visible() and not field.is_visible():
+            add_letter.click()
+        field.fill(body)
+        if field.input_value() != body:
+            raise ValueError("HH не принял полный текст сопроводительного письма.")
+        check_captcha(page)
+        send_requested = True
+        confirm.click()
+        applied.or_(error_notice).or_(captcha_check(page)).first.wait_for(timeout=60000)
+        check_captcha(page)
+        if blocked:
+            raise ValueError("HH не включил письмо в отклик. Отправка этой вакансии отменена.")
+        if not applied.is_visible():
+            raise OSError(UNCONFIRMED)
+        confirmed = True
     except Error as error:
+        check_captcha(page)
+        if blocked or not send_requested:
+            raise ValueError(NO_LETTER_FORM) from error
         raise OSError(UNCONFIRMED) from error
+    finally:
+        send_requested = False
+        if confirmed:
+            page.unroute(RESPONSE_ROUTE, require_letter)
     print("Сайт подтвердил отклик.")
     return job, True

@@ -205,10 +205,13 @@ class EntryPointTests(TestCase):
             self.assertEqual(client.post(path + "/worker/claim").status_code, 403)
             self.assertIsNone(client.post(path + "/worker/claim", headers=worker_headers).json())
             self.assertEqual(client.post(send, headers={"Origin": "https://external.test"}).status_code, 403)
-            self.assertEqual(client.post(send).raise_for_status().json()["id"], short["id"])
+            self.assertEqual(client.post(send, json={"letter": "  "}).status_code, 422)
+            letter = "Здравствуйте! Откликаюсь на вакансию «{vacancy}»."
+            self.assertEqual(client.post(send, json={"letter": letter}).raise_for_status().json()["id"], short["id"])
             self.assertEqual(client.post(f"{path}/{long['id']}/send").status_code, 409)
             task = client.post(path + "/worker/claim", headers=worker_headers).raise_for_status().json()
             self.assertEqual(task["urls"], [recent.url])
+            self.assertEqual(task["letter"], letter)
             self.assertIsNone(client.post(path + "/worker/claim", headers=worker_headers).json())
 
             def update(state, sent, skipped, processed, error=""):
@@ -224,9 +227,11 @@ class EntryPointTests(TestCase):
             page = object()
             with patch(
                 "vacancies_search.presentation.hh_worker.submit_application", return_value=(recent, True),
-            ) as apply, patch("vacancies_search.presentation.hh_worker.record_hh_application", side_effect=record):
+            ) as apply, patch("vacancies_search.presentation.hh_worker.record_hh_application", side_effect=record), patch(
+                "vacancies_search.presentation.hh_worker.load_group", return_value=[(page, recent.url, True)],
+            ), patch("vacancies_search.presentation.hh_worker.check_captcha"):
                 process(task, "http://localhost", update, lambda _: nullcontext(page))
-            apply.assert_called_once_with(page, recent.url)
+            apply.assert_called_once_with(page, recent.url, letter=letter, preloaded=True)
             status = client.get(path + "/status").raise_for_status().json()["task"]
             self.assertEqual((status["state"], status["sent"], status["processed"]), ("done", 1, 1))
             self.assertEqual(client.get("/api/applications").json()[0]["url"], recent.url)

@@ -11,13 +11,16 @@ from secrets import token_urlsafe
 from time import sleep
 from urllib.request import Request, urlopen
 
+from vacancies_search.domain.mail import DEFAULT_HH_BODY
+
 from .cli import dashboard_url, record_hh_application
-from .hh_browser import connect_account, dashboard_pages, submit_application, vacancy_site
+from .hh_browser import HhVerificationRequired, check_captcha, connect_account, dashboard_pages, open_page, submit_application, vacancy_site
 
 
 ENV_PATH = Path(".env")
 TOKEN_PREFIX = "HH_WORKER_TOKEN="
 CACHE = Path(".cache")
+TABS_PER_GROUP = 5
 
 
 def worker_token(lines):
@@ -65,6 +68,26 @@ def launch_agent(dashboard=None):
     subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
 
 
+def load_group(page, urls):
+    tabs = []
+    try:
+        for index, url in enumerate(urls):
+            tab = page if index == 0 else page.context.new_page()
+            tabs.append((tab, url, False))
+            try:
+                open_page(tab, url, wait_until="commit")
+            except ValueError:
+                continue
+            tabs[-1] = (tab, url, True)
+    except Exception:
+        for tab, _, _ in tabs[1:-1]:
+            tab.close()
+        if tabs:
+            tabs[-1][0].bring_to_front()
+        raise
+    return tabs
+
+
 def process(task, dashboard, update, page_for):
     sent = 0
     processed = skipped = task.get("skipped", 0)
@@ -74,23 +97,40 @@ def process(task, dashboard, update, page_for):
             with page_for(site) as page:
                 connect_account(page, site)
         else:
+            letter = task.get("letter", DEFAULT_HH_BODY)
             sites = {}
             for url in task["urls"]:
                 sites.setdefault(vacancy_site(url), []).append(url)
             for site, urls in sites.items():
                 with page_for(site) as page:
-                    for url in urls:
+                    for start in range(0, len(urls), TABS_PER_GROUP):
                         update("running", sent, skipped, processed)
+                        tabs = load_group(page, urls[start:start + TABS_PER_GROUP])
+                        verification_tab = None
                         try:
-                            job, automatic = submit_application(page, url)
-                        except ValueError:
-                            skipped += 1
-                        else:
-                            sent += automatic
-                            skipped += not automatic
-                            record_hh_application(dashboard, job, automatic)
-                        processed += 1
-                        update("running", sent, skipped, processed)
+                            for tab, url, ready in tabs:
+                                check_captcha(tab)
+                            for tab, url, ready in tabs:
+                                try:
+                                    if not ready:
+                                        raise ValueError("Вакансия недоступна.")
+                                    job, automatic = submit_application(tab, url, letter=letter, preloaded=True)
+                                except ValueError as error:
+                                    print(f"HH: {url} — {error}", flush=True)
+                                    skipped += 1
+                                else:
+                                    sent += automatic
+                                    skipped += not automatic
+                                    record_hh_application(dashboard, job, automatic)
+                                processed += 1
+                                update("running", sent, skipped, processed)
+                        except HhVerificationRequired:
+                            verification_tab = tab
+                            raise
+                        finally:
+                            for tab, _, _ in tabs[1:]:
+                                if tab is not verification_tab:
+                                    tab.close()
         outcome = ("done", sent, skipped, processed)
     except (OSError, ValueError) as error:
         outcome = ("failed", sent, skipped, processed, str(error)[:500])
