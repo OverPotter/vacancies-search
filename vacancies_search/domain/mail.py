@@ -1,9 +1,11 @@
 from dataclasses import dataclass
 import re
-from typing import Optional
+from typing import Literal, Optional
 
 from .models import Job
 
+
+ApplicationLanguage = Literal["ru", "en"]
 
 DEFAULT_SUBJECT = "Отклик на вакансию «{vacancy}»"
 DEFAULT_BODY = """Здравствуйте, команда {company}!
@@ -27,6 +29,28 @@ DEFAULT_TELEGRAM_BODY = """Добрый день!
 С уважением,
 Артур"""
 
+EN_SUBJECT = "Application for {vacancy}"
+EN_BODY = """Dear {company} team,
+
+My name is Artur Troparev, and I would like to apply for the {vacancy} role.
+
+I’ve attached my resume with details about my experience and projects. I’d be glad to discuss your team’s needs and how I could contribute.
+
+Thank you for considering my application.
+
+Best regards,
+Artur Troparev"""
+EN_TELEGRAM_BODY = """Hello!
+
+I’m reaching out about the {vacancy} opening.
+
+I’ve attached my resume with details about my experience and projects. I’d be glad to discuss your team’s needs and how I could contribute.
+
+Thank you for considering my application.
+
+Best regards,
+Artur"""
+
 DEFAULT_HH_BODY = """Здравствуйте!
 
 Хочу откликнуться на вакансию «{vacancy}». Я Senior Python Developer. Разрабатываю и поддерживаю серверные сервисы на Python, проектирую API и интеграции, работаю с PostgreSQL и очередями. В проектах отвечал за фичи от технического проектирования до запуска и поддержки в production.
@@ -44,6 +68,32 @@ _CONTACT = re.compile(
 )
 _UNRELATED = re.compile(r"privacy|accommodations?|support|unsubscribe|noreply|no-reply|"
                         r"конфиденциальност|поддержк|отпис", re.IGNORECASE)
+_LANGUAGE_NOISE = re.compile(r"https?://\S+|\S+@\S+|(?<!\w)[#@]\w+", re.IGNORECASE)
+_CYRILLIC = re.compile(r"[\u0400-\u052f]")
+_NON_RUSSIAN = re.compile(r"[іїєґўјљњћџђѓќѕәіңғүұқөһ]", re.IGNORECASE)
+_RUSSIAN_ROLE = re.compile(r"(?:разработчик|инженер|аналитик|архитектор|тестировщик|программист|администратор)\w*")
+_FOREIGN_WORDS = {"вимоги", "досвід", "розробник", "прапануем", "распрацоўшчык", "търсим", "изисквания"}
+
+
+def application_language(job: Job) -> ApplicationLanguage:
+    description = re.findall(r"[^\W\d_]+", _LANGUAGE_NOISE.sub(" ", job.description).casefold())
+    if len(description) >= 4 or any(_CYRILLIC.search(word) for word in description):
+        words = description
+    else:
+        words = re.findall(r"[^\W\d_]+", _LANGUAGE_NOISE.sub(" ", job.title).casefold())
+        if any(_RUSSIAN_ROLE.fullmatch(word) for word in words) and not any(_NON_RUSSIAN.search(word) for word in words):
+            return "ru"
+    cyrillic = [word for word in words if _CYRILLIC.search(word)]
+    foreign = [word for word in cyrillic if word in _FOREIGN_WORDS or _NON_RUSSIAN.search(word)]
+    if cyrillic and len(cyrillic) * 2 >= len(words) and len(foreign) * 4 < len(cyrillic):
+        return "ru"
+    return "en"
+
+
+def default_template(channel: str, language: ApplicationLanguage) -> dict[str, str]:
+    if language == "en":
+        return {"subject": EN_SUBJECT, "body": EN_TELEGRAM_BODY if channel == "telegram" else EN_BODY}
+    return {"subject": DEFAULT_SUBJECT, "body": DEFAULT_TELEGRAM_BODY if channel == "telegram" else DEFAULT_BODY}
 
 
 def published_recipient(job: Job) -> str:
@@ -60,8 +110,9 @@ def published_recipient(job: Job) -> str:
     return next(iter(contacts.values())) if len(contacts) == 1 else ""
 
 
-def render_template(template: dict[str, str], job: Job) -> tuple[str, str]:
-    values = {"vacancy": job.title, "company": job.company.strip() or "по подбору персонала"}
+def render_template(template: dict[str, str], job: Job, language: ApplicationLanguage = "ru") -> tuple[str, str]:
+    company = job.company.strip() or ("hiring" if language == "en" else "по подбору персонала")
+    values = {"vacancy": job.title, "company": company}
     subject, body = (re.sub(r"\{(vacancy|company)\}", lambda match: values[match[1]], template[key])
                      for key in ("subject", "body"))
     return " ".join(subject.split()), body
@@ -80,6 +131,7 @@ class MailDraft:
     subject: str
     body: str
     channel: str = ""
+    resume_id: Optional[int] = None
 
 
 def is_email_address(value: str) -> bool:

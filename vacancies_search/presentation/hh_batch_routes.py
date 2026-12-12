@@ -60,7 +60,8 @@ def hh_batch_routes(applications, outgoing, search, queue) -> APIRouter:
         result = search(request.url.query)
         if "hh" in result.source_errors and not any(job.source == "hh" for job in result.jobs):
             raise HTTPException(503, result.source_errors["hh"])
-        blocked = blocked_hh_ids()
+        blocked_keys = outgoing.blocked_keys()
+        blocked = {identifier for url in blocked_keys if (identifier := vacancy_id(url))}
         items = []
         counted = set()
         skipped = 0
@@ -69,7 +70,7 @@ def hh_batch_routes(applications, outgoing, search, queue) -> APIRouter:
             if not identifier or identifier in counted:
                 continue
             counted.add(identifier)
-            if identifier in blocked:
+            if identifier in blocked or result.is_listed_in(job, blocked_keys):
                 skipped += 1
                 continue
             items.append({"title": job.title, "company": job.company, "url": job.url})

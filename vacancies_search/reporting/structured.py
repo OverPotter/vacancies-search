@@ -8,6 +8,7 @@ from vacancies_search.domain.models import Job, SearchResult
 
 def render_json(result: SearchResult) -> str:
     payload = asdict(result)
+    del payload["aliases"]
     payload["jobs"] = [asdict(job) for job in result.jobs]
     return json.dumps(payload, ensure_ascii=False, default=lambda value: value.isoformat(), indent=2) + "\n"
 

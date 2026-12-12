@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Iterable, Optional, Protocol
 
+from vacancies_search.domain.deduplication import vacancy_groups
 from vacancies_search.domain.models import BUCKETS, Job, SearchRequest, SearchResult
 from vacancies_search.domain.policies import age_band, matches_request, publication_age, within_age
 
@@ -26,25 +27,36 @@ class VacancySnapshot:
     sources_succeeded: tuple[str, ...]
     fetched_at: datetime
 
+    def matching_jobs(self, request: SearchRequest, now: datetime) -> Iterable[Job]:
+        return (
+            job for job in self.jobs
+            if job.title.strip() and job.key and matches_request(job, request) and within_age(job, request.age, now)
+        )
+
     def select(self, request: SearchRequest, now: datetime) -> SearchResult:
         oldest = datetime.min.replace(tzinfo=timezone.utc)
         jobs = sorted(
-            self.jobs,
+            self.matching_jobs(request, now),
             key=lambda job: job.published_at if publication_age(job, now) is not None else oldest,
             reverse=True,
         )
+        groups = [tuple(dict.fromkeys(job.key for job in group)) for group in vacancy_groups(self.jobs)]
+        identities = {key: group for group in groups for key in group}
         buckets = {band: [] for band in BUCKETS}
+        aliases = {}
         seen = set()
         for job in jobs:
             key = job.key
-            if not job.title or not key or key in seen:
+            group = identities[key]
+            if group[0] in seen:
                 continue
-            if matches_request(job, request) and within_age(job, request.age, now):
-                seen.add(key)
-                if request.limit is None or len(seen) <= request.limit:
-                    buckets[age_band(job, now)].append(job)
+            seen.add(group[0])
+            if request.limit is None or len(seen) <= request.limit:
+                buckets[age_band(job, now)].append(job)
+                if len(group) > 1:
+                    aliases[key] = tuple(alias for alias in group if alias != key)
 
-        return SearchResult(buckets, self.source_errors, self.sources_succeeded, self.fetched_at, len(seen))
+        return SearchResult(buckets, self.source_errors, self.sources_succeeded, self.fetched_at, len(seen), aliases)
 
 
 class SearchService:

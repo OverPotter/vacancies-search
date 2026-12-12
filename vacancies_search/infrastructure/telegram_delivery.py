@@ -15,6 +15,7 @@ from tempfile import NamedTemporaryFile
 from typing import Callable
 
 from vacancies_search.domain.mail import DeliveryError, QueuedMail
+from vacancies_search.domain.telegram import TELEGRAM_BOT_APPLICATION
 
 
 def write_private(path: Path, text: str) -> None:
@@ -165,14 +166,16 @@ class TelegramSettings:
             try:
                 entity = await asyncio.wait_for(client.get_entity(mail.recipient), timeout=20)
             except ValueError as error:
-                raise DeliveryError("failed", "Пользователь Telegram не найден.") from error
+                raise DeliveryError("failed", "Telegram не нашёл этот контакт. Проверьте адрес в вакансии.") from error
             account_id = self.account_id()
             me = await asyncio.wait_for(client.get_me(), timeout=20)
             if not me or me.id != account_id or me.bot or me.phone != self.phone.removeprefix("+"):
                 self.authorized_file.unlink(missing_ok=True)
                 raise DeliveryError("failed", "Сессия принадлежит другому аккаунту. Проверьте подключение.")
-            if not isinstance(entity, types.User) or entity.bot or entity.id == account_id:
-                raise DeliveryError("failed", "Опубликованный контакт не является личным чатом с рекрутером.")
+            if not isinstance(entity, types.User) or entity.id == account_id:
+                raise DeliveryError("failed", "Для отклика укажите личный Telegram рекрутера.")
+            if entity.bot:
+                raise DeliveryError("failed", TELEGRAM_BOT_APPLICATION)
             if not mail.resume:
                 raise DeliveryError("failed", "Для Telegram не загружено резюме PDF.")
             if not bind_recipient(mail, entity.id):
@@ -196,8 +199,9 @@ class TelegramSettings:
         except (errors.AuthKeyUnregisteredError, errors.SessionRevokedError) as error:
             self.authorized_file.unlink(missing_ok=True)
             raise DeliveryError("failed", "Сессия истекла. Подключите аккаунт Telegram заново.") from error
-        except (errors.UsernameNotOccupiedError, errors.UsernameInvalidError,
-                errors.UserPrivacyRestrictedError, errors.ChatWriteForbiddenError) as error:
+        except (errors.UsernameNotOccupiedError, errors.UsernameInvalidError) as error:
+            raise DeliveryError("failed", "Telegram не нашёл этот контакт. Проверьте адрес в вакансии.") from error
+        except (errors.UserPrivacyRestrictedError, errors.ChatWriteForbiddenError) as error:
             raise DeliveryError("failed", "Telegram не разрешил написать этому получателю.") from error
         except DeliveryError:
             raise

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import type { Age } from '../search'
+import OperationProgress from './OperationProgress.vue'
 
 interface Preview {
   id: string | null
@@ -148,6 +149,7 @@ onUnmounted(() => {
       </span>
     </label>
     <p v-if="preparing" role="status">Готовим список вакансий…</p>
+    <OperationProgress v-if="preparing" label="Собираем вакансии HH…" />
     <p v-else-if="!props.query && !props.searchBusy">Сначала выполните поиск вакансий.</p>
     <div v-if="previewError">
       <p class="application-error" role="alert">{{ previewError }}</p>
@@ -189,5 +191,7 @@ onUnmounted(() => {
       <template v-else>{{ active ? 'Отправляем отклики.' : task.state === 'done' ? 'Отправка завершена.' : 'Отправка остановлена.' }}</template>
       Обработано: {{ task.processed }} из {{ task.total }}. Отправлено: {{ task.sent }}. Пропущено: {{ task.skipped }}.
     </p>
+    <OperationProgress v-if="task?.kind === 'send' && active" label="Обрабатываем отклики HH"
+      :value="task.processed" :total="task.total" />
   </section>
 </template>

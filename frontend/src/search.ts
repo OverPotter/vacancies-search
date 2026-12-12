@@ -1,5 +1,6 @@
 export type Age = 'all' | '24h' | '3d' | '7d'
 export type WorkMode = 'remote' | 'hybrid' | 'office' | 'unknown'
+export type ApplicationLanguage = 'ru' | 'en'
 
 export interface Filters {
   locations: string[]
@@ -15,11 +16,13 @@ export const emptyFilters = (): Filters => ({
 
 export interface Vacancy {
   key: string
+  aliases?: string[]
   title: string
   company: string
   url: string
   source: string
   application_email: string
+  application_language: ApplicationLanguage
   apply_url: string
   telegram_url: string
   apply_provider: string
@@ -82,6 +85,11 @@ export const sourceLabel = (name: string) => ({
   wwr: 'We Work Remotely',
   himalayas: 'Himalayas',
   arbeitnow: 'Arbeitnow',
+  workingnomads: 'Working Nomads',
+  devitjobs_uk: 'DevITJobs UK',
+  devitjobs_na: 'DevITJobs US & Canada',
+  germantechjobs: 'GermanTechJobs',
+  swissdevjobs: 'SwissDevJobs',
 }[name] ?? name.replace(/^telegram:/, '@'))
 
 export const modeLabels: Record<WorkMode, string> = {

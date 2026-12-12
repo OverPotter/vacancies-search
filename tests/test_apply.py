@@ -56,6 +56,14 @@ class ApplyTests(TestCase):
         other = Job("telegram:python", "Python", "", job.url, "Обновления @channel_name")
         self.assertFalse(direct_options(other).telegram_url)
 
+    def test_inspection_keeps_telegram_bot_start_link_for_manual_application(self):
+        url = "https://career.habr.com/vacancies/1000168339"
+        html = '<a href="https://t.me/topselection_hr_bot?start=v86_r1527968164">Откликнуться сюда</a>'
+        with patch("vacancies_search.infrastructure.apply_pages.read_public_page",
+                   return_value=(url, "text/html", html)):
+            options = inspect_page(Job("habr", "AI исследователь", "Top Selection", url))
+        self.assertEqual(options.telegram_url, "https://t.me/topselection_hr_bot?start=v86_r1527968164")
+
     def test_bounded_scan_reuses_pages_until_expiration(self):
         other = Job("pythonorg", "Python Developer", "Example", "https://www.python.org/jobs/5678/")
         with TemporaryDirectory() as temp:

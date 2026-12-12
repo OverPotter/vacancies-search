@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
-from vacancies_search.domain.mail import DEFAULT_BODY, DEFAULT_SUBJECT, DEFAULT_TELEGRAM_BODY, MailDraft, QueuedMail, Resume
+from vacancies_search.domain.mail import ApplicationLanguage, MailDraft, QueuedMail, Resume, default_template
 from vacancies_search.domain.applications import ApplicationChannel
 from vacancies_search.domain.models import Job
 from .sqlite_applications import record_application
@@ -23,7 +23,6 @@ class SqliteMail:
     def __init__(self, path: Path, channel: ApplicationChannel = "email"):
         self.path = path
         self.channel = channel
-        self.template_table = "telegram_template" if channel == "telegram" else "email_template"
         with closing(self._connect()) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS email_template (
@@ -35,6 +34,13 @@ class SqliteMail:
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     subject TEXT NOT NULL,
                     body TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS mail_templates (
+                    channel TEXT NOT NULL,
+                    language TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    PRIMARY KEY (channel, language)
                 );
                 CREATE TABLE IF NOT EXISTS outgoing_mail (
                     id TEXT PRIMARY KEY,
@@ -78,6 +84,7 @@ class SqliteMail:
                 ("outgoing_mail", "channel", "TEXT NOT NULL DEFAULT 'email'"),
                 ("outgoing_mail", "recipient_id", "INTEGER"),
                 ("mail_batch_previews", "channel", "TEXT NOT NULL DEFAULT 'email'"),
+                ("mail_resumes", "language", "TEXT NOT NULL DEFAULT 'ru'"),
             ):
                 if field not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {field} {definition}")
@@ -86,27 +93,30 @@ class SqliteMail:
                 ON outgoing_mail (recipient_id)
                 WHERE channel = 'telegram' AND recipient_id IS NOT NULL
             """)
+            db.execute("""
+                INSERT OR IGNORE INTO mail_templates (channel, language, subject, body)
+                SELECT 'email', 'ru', subject, body FROM email_template
+                UNION ALL SELECT 'telegram', 'ru', subject, body FROM telegram_template
+            """)
 
     def _connect(self):
         db = sqlite3.connect(self.path)
         db.row_factory = sqlite3.Row
         return db
 
-    def template(self) -> dict[str, str]:
+    def template(self, language: ApplicationLanguage = "ru") -> dict[str, str]:
         with closing(self._connect()) as db:
-            row = db.execute(f"SELECT subject, body FROM {self.template_table} WHERE id = 1").fetchone()
-        default_body = DEFAULT_TELEGRAM_BODY if self.channel == "telegram" else DEFAULT_BODY
-        return {
-            "subject": (row["subject"] if row else "") or DEFAULT_SUBJECT,
-            "body": (row["body"] if row else "") or default_body,
-        }
+            row = db.execute("SELECT subject, body FROM mail_templates WHERE channel = ? AND language = ?",
+                             (self.channel, language)).fetchone()
+        defaults = default_template(self.channel, language)
+        return {key: (row[key] if row else "") or value for key, value in defaults.items()}
 
-    def save_template(self, subject: str, body: str) -> None:
+    def save_template(self, subject: str, body: str, language: ApplicationLanguage = "ru") -> None:
         with closing(self._connect()) as db, db:
-            db.execute(f"""
-                INSERT INTO {self.template_table} VALUES (1, ?, ?)
-                ON CONFLICT (id) DO UPDATE SET subject = excluded.subject, body = excluded.body
-            """, (subject, body))
+            db.execute("""
+                INSERT INTO mail_templates (channel, language, subject, body) VALUES (?, ?, ?, ?)
+                ON CONFLICT (channel, language) DO UPDATE SET subject = excluded.subject, body = excluded.body
+            """, (self.channel, language, subject, body))
 
     def list(self) -> list[dict]:
         with closing(self._connect()) as db:
@@ -116,21 +126,23 @@ class SqliteMail:
             """, (self.channel,)).fetchall()
         return [dict(row) for row in rows]
 
-    def resume_info(self) -> Optional[dict]:
+    def resumes(self) -> dict[str, dict]:
         with closing(self._connect()) as db:
-            row = self._resume_info(db)
-        return dict(row) if row else None
+            return self._resumes(db)
 
     @staticmethod
-    def _resume_info(db: sqlite3.Connection):
-        return db.execute("""
-            SELECT id, filename, length(content) AS size FROM mail_resumes ORDER BY id DESC LIMIT 1
-        """).fetchone()
+    def _resumes(db: sqlite3.Connection) -> dict[str, dict]:
+        rows = db.execute("""
+            SELECT id, filename, length(content) AS size, language FROM mail_resumes
+            WHERE id IN (SELECT MAX(id) FROM mail_resumes GROUP BY language)
+        """)
+        return {row["language"]: dict(row) for row in rows}
 
-    def save_resume(self, name: str, content: bytes) -> dict:
+    def save_resume(self, name: str, content: bytes, language: ApplicationLanguage = "ru") -> dict:
         with closing(self._connect()) as db, db:
-            cursor = db.execute("INSERT INTO mail_resumes (filename, content) VALUES (?, ?)", (name, content))
-            return {"id": cursor.lastrowid, "filename": name, "size": len(content)}
+            cursor = db.execute("INSERT INTO mail_resumes (filename, content, language) VALUES (?, ?, ?)",
+                                (name, content, language))
+            return {"id": cursor.lastrowid, "filename": name, "size": len(content), "language": language}
 
     @staticmethod
     def _blocked_keys(db: sqlite3.Connection) -> set[str]:
@@ -152,13 +164,13 @@ class SqliteMail:
             """, (self.channel,))
             return {row[0].casefold() for row in rows}
 
-    def save_preview(self, drafts: list[MailDraft], resume_id: int, now: datetime, *, auto: bool = False) -> str:
+    def save_preview(self, drafts: list[MailDraft], now: datetime, *, auto: bool = False) -> str:
         identifier = uuid4().hex
         with closing(self._connect()) as db, db:
             db.execute("DELETE FROM mail_batch_previews WHERE expires_at <= ?", (now.isoformat(),))
             db.execute(
                 "INSERT INTO mail_batch_previews (id, resume_id, expires_at, payload, channel) VALUES (?, ?, ?, ?, ?)",
-                (identifier, resume_id, (now + timedelta(minutes=15)).isoformat(),
+                (identifier, drafts[0].resume_id, (now + timedelta(minutes=15)).isoformat(),
                  json.dumps([asdict(draft) for draft in drafts], ensure_ascii=False), "auto" if auto else self.channel),
             )
         return identifier
@@ -170,31 +182,36 @@ class SqliteMail:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM mail_batch_previews WHERE id = ? AND channel = ?",
                              (identifier, "auto" if available_channels is not None else self.channel)).fetchone()
-            resume = self._resume_info(db)
             if not row or row["expires_at"] <= now.isoformat():
                 raise ValueError("Предпросмотр устарел. Сформируйте список заново.")
-            if not resume or resume["id"] != row["resume_id"]:
-                raise ValueError("Резюме изменилось. Сформируйте список заново.")
-            blocked = self._blocked_keys(db)
             drafts = json.loads(row["payload"])
+            active_resumes = {resume["id"] for resume in self._resumes(db).values()}
+            if any((draft.get("resume_id") or row["resume_id"]) not in active_resumes for draft in drafts):
+                raise ValueError("Резюме изменилось. Сформируйте список заново.")
             if available_channels is not None and any(fields.get("channel") not in available_channels for fields in drafts):
                 raise ValueError("Канал отправки отключился. Сформируйте список заново.")
+            blocked = self._blocked_keys(db)
             queued = 0
             for fields in drafts:
                 job = Job(**fields.pop("job"))
                 draft = MailDraft(job=job, **fields)
-                if job.key not in blocked and self._enqueue(db, draft, now, resume["id"]):
+                if job.key not in blocked and self._enqueue(db, draft, now, draft.resume_id or row["resume_id"]):
                     blocked.add(job.key)
                     queued += 1
             db.execute("DELETE FROM mail_batch_previews WHERE id = ?", (identifier,))
             return queued, len(drafts) - queued
 
-    def enqueue(self, job: Job, recipient: str, subject: str, body: str, when: datetime) -> Optional[str]:
+    def enqueue(
+        self, job: Job, recipient: str, subject: str, body: str, when: datetime,
+        *, language: ApplicationLanguage = "ru", resume_id: Optional[int] = None,
+    ) -> Optional[str]:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            resume = self._resume_info(db)
+            resume = self._resumes(db).get(language)
             if not resume:
-                raise MissingResumeError("Сначала загрузите резюме в PDF.")
+                raise MissingResumeError(f"Загрузите резюме {language.upper()} в PDF.")
+            if resume_id is not None and resume_id != resume["id"]:
+                raise MissingResumeError("Резюме изменилось. Проверьте вложение и повторите отправку.")
             if self.channel == "telegram" and job.key in self._blocked_keys(db):
                 return None
             return self._enqueue(db, MailDraft(job, recipient, subject, body), when, resume["id"])

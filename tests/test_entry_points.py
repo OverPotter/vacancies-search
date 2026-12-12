@@ -135,6 +135,22 @@ class EntryPointTests(TestCase):
             self.assertEqual(second.delete(f"/api/applications/{telegram.json()['id']}").status_code, 204)
             self.assertEqual(second.get(url).json()["applied_total"], 0)
 
+    def test_dashboard_preserves_duplicate_source_facets_and_alias_application(self):
+        mirror = replace(DEMO, source="mirror", url="https://mirror.test/4", tags=("FastAPI",))
+        app = create_app(self.path, service_factory=lambda _: SearchService([FakeSource([DEMO, mirror])]))
+        with TestClient(app) as client:
+            client.put("/api/applications", json={"url": mirror.url, "title": mirror.title,
+                                                  "channel": "email"}).raise_for_status()
+            path = "/api/search?keyword=Python&source=habr"
+            result = client.get(path).raise_for_status().json()
+            self.assertEqual(result["total"], 1)
+            self.assertEqual(result["applied_total"], 1)
+            self.assertEqual(result["facets"]["sources"], ["example", "mirror"])
+            self.assertIn("FastAPI", result["facets"]["tags"])
+            self.assertEqual(result["jobs"][0]["aliases"], [mirror.key])
+            result = client.get(path + "&source_filter=mirror").raise_for_status().json()
+            self.assertEqual(result["jobs"][0]["key"], mirror.key)
+
     def test_application_journal_rejects_invalid_channel_and_url(self):
         body = {"url": DEMO.url, "title": DEMO.title, "channel": "email"}
         self.assertEqual(self.client.put("/api/applications", json={**body, "channel": "fax"}).status_code, 422)

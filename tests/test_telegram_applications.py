@@ -11,7 +11,10 @@ from fastapi.testclient import TestClient
 from vacancies_search.application.mail_worker import deliver_next
 from vacancies_search.application.search import VacancySnapshot
 from vacancies_search.domain.models import Job
-from vacancies_search.domain.telegram import published_telegram_username, telegram_username, valid_telegram_caption
+from vacancies_search.domain.telegram import (
+    published_telegram_url, published_telegram_username, telegram_contact_url, telegram_username,
+    valid_telegram_caption,
+)
 from vacancies_search.infrastructure.apply_pages import direct_options
 from vacancies_search.infrastructure.smtp_delivery import SmtpSettings
 from vacancies_search.infrastructure.sqlite_applications import SqliteApplications
@@ -58,6 +61,17 @@ class TelegramApplicationsTests(TestCase):
         for value in ("https://t.me/+invite", "https://t.me.evil.test/Recruiter", "https://t.me/share"):
             self.assertEqual(telegram_username(value), "")
         self.assertFalse(valid_telegram_caption("😀" * 513))
+
+    def test_preserves_bot_deep_link_and_ignores_social_handles(self):
+        description = "Откликнуться сюда: https://t.me/topselection_hr_bot?start=v86_r1527968164"
+        self.assertEqual(published_telegram_url(description),
+                         "https://t.me/topselection_hr_bot?start=v86_r1527968164")
+        self.assertEqual(published_telegram_username(description), "topselection_hr_bot")
+        self.assertEqual(telegram_contact_url("https://t.me/topselection_hr_bot?start=v86_r1527968164"),
+                         "https://t.me/topselection_hr_bot?start=v86_r1527968164")
+        self.assertEqual(published_telegram_url("Instagram @lifeatholidu. Apply online on our career page!"), "")
+        self.assertEqual(published_telegram_url(
+            "All recruiting email communications come from the @cresta.ai domain."), "")
 
     def test_preview_offline_and_confirm_only_with_personal_session(self):
         one = replace(JOB, published_at=self.now - timedelta(hours=1))
@@ -148,3 +162,27 @@ class TelegramApplicationsTests(TestCase):
             self.assertTrue(deliver_next(self.telegram, deliver, self.now))
             self.assertFalse(settings.status()[0])
             self.assertEqual(self.telegram.list()[0]["status"], "failed")
+
+    def test_personal_account_does_not_send_pdf_to_a_bot(self):
+        try:
+            from telethon import types
+        except ModuleNotFoundError:
+            self.skipTest("Установите extra telegram")
+        session = self.directory / "bot-recipient"
+        session.with_suffix(".session").touch()
+        settings = TelegramSettings(1, "a" * 32, "+12025550123", session)
+        settings._mark_authorized(987)
+        client = SimpleNamespace(
+            connect=AsyncMock(), disconnect=AsyncMock(), is_user_authorized=AsyncMock(return_value=True),
+            get_entity=AsyncMock(return_value=types.User(id=123, bot=True)),
+            get_me=AsyncMock(return_value=types.User(id=987, phone="12025550123")),
+            send_file=AsyncMock(),
+        )
+        self.telegram.enqueue(JOB, "@topselection_hr_bot", "Subject", "Body", self.now)
+        deliver = lambda mail: settings.send(mail, self.telegram.bind_telegram_recipient)
+        with patch.object(TelegramSettings, "_client", return_value=client):
+            self.assertTrue(deliver_next(self.telegram, deliver, self.now))
+        sent = self.telegram.list()[0]
+        self.assertEqual(sent["status"], "failed")
+        self.assertIn("нажмите Start", sent["error"])
+        client.send_file.assert_not_called()

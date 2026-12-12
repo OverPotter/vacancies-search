@@ -5,9 +5,11 @@ from typing import Callable, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from vacancies_search.domain.mail import MailDraft, is_email_address, render_template
+from vacancies_search.domain.mail import ApplicationLanguage, MailDraft, application_language, is_email_address, render_template
 from vacancies_search.domain.models import Job, SearchResult
-from vacancies_search.domain.telegram import telegram_username, valid_telegram_caption
+from vacancies_search.domain.telegram import (
+    TELEGRAM_BOT_APPLICATION, telegram_manual_contact, telegram_username, valid_telegram_caption,
+)
 from vacancies_search.infrastructure.sqlite_apply import PublicApplications
 from vacancies_search.infrastructure.sqlite_mail import MissingResumeError, SqliteMail
 
@@ -27,6 +29,8 @@ class MailInput(MailTemplate):
     source: str = Field(default="", max_length=255)
     recipient: str = Field(max_length=254)
     send_at: Optional[datetime] = None
+    language: ApplicationLanguage = "ru"
+    resume_id: Optional[int] = Field(default=None, ge=1)
 
 
 def local_mail_request(request: Request) -> None:
@@ -61,10 +65,12 @@ def mail_routes(
     def mailbox(response: Response):
         response.headers["Cache-Control"] = "no-store"
         ready, detail = channel_status()
-        return {"sender": sender, "config_error": detail, "ready": ready, "items": store.list(), "resume": store.resume_info()}
+        resumes = store.resumes()
+        return {"sender": sender, "config_error": detail, "ready": ready, "items": store.list(),
+                "resume": resumes.get("ru"), "resumes": resumes}
 
     @router.put("/resume")
-    async def upload_resume(request: Request, filename: str):
+    async def upload_resume(request: Request, filename: str, language: ApplicationLanguage = "ru"):
         filename = filename.strip()
         if (len(filename) > 200 or not filename.lower().endswith(".pdf") or len(filename) <= 4
                 or any(char in "/\\" or not char.isprintable() for char in filename)):
@@ -78,19 +84,19 @@ def mail_routes(
             content.extend(chunk)
         if not content.startswith(b"%PDF-") or not content.rstrip().endswith(b"%%EOF"):
             raise HTTPException(422, "Файл не похож на PDF.")
-        return await asyncio.to_thread(store.save_resume, filename, bytes(content))
+        return await asyncio.to_thread(store.save_resume, filename, bytes(content), language)
 
     @router.get("/template")
-    def template(response: Response):
+    def template(response: Response, language: ApplicationLanguage = "ru"):
         response.headers["Cache-Control"] = "no-store"
-        return store.template()
+        return store.template(language)
 
     @router.put("/template", status_code=204)
-    def save_template(data: MailTemplate) -> Response:
+    def save_template(data: MailTemplate, language: ApplicationLanguage = "ru") -> Response:
         subject = data.subject.strip()
         if not subject or not data.body.strip() or "\r" in subject or "\n" in subject:
             raise HTTPException(422, "Проверьте тему и текст шаблона.")
-        store.save_template(subject, data.body)
+        store.save_template(subject, data.body, language)
         return Response(status_code=204)
 
     @router.post("", status_code=201)
@@ -102,6 +108,8 @@ def mail_routes(
             username = telegram_username(recipient)
             if not job.key or not username:
                 raise HTTPException(422, "Проверьте ссылку вакансии и @username Telegram.")
+            if telegram_manual_contact(recipient):
+                raise HTTPException(422, TELEGRAM_BOT_APPLICATION)
             if not valid_telegram_caption(data.body):
                 raise HTTPException(422, "Подпись к PDF в Telegram должна содержать от 1 до 1024 символов.")
             recipient = f"@{username}"
@@ -115,7 +123,10 @@ def mail_routes(
         if when is not None and (when.tzinfo is None or when < now):
             raise HTTPException(422, "Выберите будущее время или отправку сейчас.")
         try:
-            identifier = store.enqueue(job, recipient, subject, data.body, when.astimezone(timezone.utc) if when else now)
+            identifier = store.enqueue(
+                job, recipient, subject, data.body, when.astimezone(timezone.utc) if when else now,
+                language=data.language, resume_id=data.resume_id,
+            )
         except MissingResumeError as error:
             raise HTTPException(409, str(error)) from error
         if identifier is None:
@@ -139,19 +150,21 @@ def mail_routes(
 
     def preview(request: Request, response: Response, stores: list[SqliteMail], *, auto=False):
         response.headers["Cache-Control"] = "no-store"
-        resume = store.resume_info()
-        if not resume:
+        resumes = store.resumes()
+        if not resumes:
             raise HTTPException(409, "Сначала загрузите резюме в PDF.")
         result = batch_search(request.url.query)
         blocked = store.blocked_keys()
         drafts = []
         items = []
+        telegram_forms = []
         missing_contact = "no_contact" if auto else "no_telegram" if telegram else "no_email"
         skipped = {missing_contact: 0, "already_applied": 0, "duplicate_recipient": 0}
         if any(candidate.channel == "telegram" for candidate in stores):
             skipped["caption_too_long"] = 0
-        channels = [(candidate.channel, candidate.template(), candidate.blocked_recipients()) for candidate in stores]
-        inspected = contacts.resolve([job for job in result.jobs if job.key not in blocked])
+        channels = [(candidate.channel, {lang: candidate.template(lang) for lang in ("ru", "en")},
+                     candidate.blocked_recipients()) for candidate in stores]
+        inspected = contacts.resolve([job for job in result.jobs if not result.is_listed_in(job, blocked)])
         scan = {key: sum(item.status == key for item in inspected.values())
                 for key in ("checked", "pending", "unavailable")}
         scan["found"] = sum(
@@ -160,34 +173,48 @@ def mail_routes(
             for item in inspected.values()
         )
         for job in result.jobs:
-            if job.key in blocked:
+            if result.is_listed_in(job, blocked):
                 skipped["already_applied"] += 1
                 continue
             options = inspected[job.key]
             handle = telegram_username(options.telegram_url)
+            language = application_language(job)
+            resume = resumes.get(language)
             skip = missing_contact
-            for channel, template, recipients in channels:
+            bot_link = ""
+            for channel, templates, recipients in channels:
                 is_telegram = channel == "telegram"
                 recipient = (f"@{handle}" if handle else "") if is_telegram else options.email
                 if not recipient:
                     continue
+                if is_telegram and telegram_manual_contact(options.telegram_url):
+                    bot_link = options.telegram_url
+                    continue
+                if resume is None:
+                    skip = f"missing_resume_{language}"
+                    continue
                 if recipient.casefold() in recipients:
                     skip = "duplicate_recipient"
                     continue
-                subject, body = render_template(template, job)
+                subject, body = render_template(templates[language], job, language)
                 if is_telegram and not valid_telegram_caption(body):
                     skip = "caption_too_long"
                     continue
                 recipients.add(recipient.casefold())
                 vacancy = Job(job.source, job.title, job.company, job.url)
-                drafts.append(MailDraft(vacancy, recipient, subject, body, channel))
+                drafts.append(MailDraft(vacancy, recipient, subject, body, channel, resume["id"]))
                 items.append({"title": job.title, "company": job.company, "url": job.url,
-                              "recipient": recipient, "subject": subject, "body": body, "channel": channel})
+                              "recipient": recipient, "subject": subject, "body": body, "channel": channel,
+                              "language": language, "resume_filename": resume["filename"]})
                 break
             else:
-                skipped[skip] += 1
-        identifier = store.save_preview(drafts, resume["id"], datetime.now(timezone.utc), auto=auto) if drafts else None
-        return {"id": identifier, "items": items, "resume": resume, "skipped": skipped, "scan": scan,
+                if bot_link:
+                    telegram_forms.append({"title": job.title, "url": job.url, "telegram_url": bot_link})
+                else:
+                    skipped[skip] = skipped.get(skip, 0) + 1
+        identifier = store.save_preview(drafts, datetime.now(timezone.utc), auto=auto) if drafts else None
+        return {"id": identifier, "items": items, "resume": resumes.get("ru") or resumes.get("en"),
+                "skipped": skipped, "scan": scan, "telegram_forms": telegram_forms,
                 "fetched_at": result.fetched_at.isoformat(),
                 "failed_sources": list(result.source_errors)}
 

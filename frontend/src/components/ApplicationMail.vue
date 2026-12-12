@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
-import { formatDate, inspectVacancy, type Age, type Vacancy } from '../search'
+import { formatDate, inspectVacancy, type Age, type ApplicationLanguage, type Vacancy } from '../search'
+import { telegramContact } from '../telegram'
 import HeadHunterBatch from './HeadHunterBatch.vue'
+import OperationProgress from './OperationProgress.vue'
 import TelegramConnection from './TelegramConnection.vue'
 
 type Status = 'queued' | 'sending' | 'sent' | 'failed' | 'uncertain' | 'cancelled'
 type DeliveryChannel = 'mail' | 'telegram'
+type Action = 'template' | 'enqueue' | 'upload' | 'prepare' | 'confirm' | 'cancel'
+type TemplateKey = `${DeliveryChannel}:${ApplicationLanguage}`
 interface Message {
   id: string
   url: string
@@ -17,16 +21,28 @@ interface Message {
   status: Status
   error: string
 }
-interface Resume { filename: string; size: number }
-interface Mailbox { sender: string | null; config_error: string; ready: boolean; items: Message[]; resume: Resume | null }
+interface Resume { id: number; filename: string; size: number }
+interface Mailbox {
+  sender: string | null
+  config_error: string
+  ready: boolean
+  items: Message[]
+  resumes: Partial<Record<ApplicationLanguage, Resume>>
+}
 interface MailTemplate { subject: string; body: string }
 interface BatchPreview {
   id: string | null
   fetched_at: string
-  resume: Resume
-  items: Array<MailTemplate & { title: string; company: string; url: string; recipient: string; channel: 'email' | 'telegram' }>
-  skipped: { no_email?: number; no_telegram?: number; already_applied: number; duplicate_recipient: number; caption_too_long?: number }
+  items: Array<MailTemplate & {
+    title: string; company: string; url: string; recipient: string; channel: 'email' | 'telegram'
+    language: ApplicationLanguage; resume_filename: string
+  }>
+  skipped: {
+    no_email?: number; no_telegram?: number; already_applied: number; duplicate_recipient: number
+    caption_too_long?: number; missing_resume_ru?: number; missing_resume_en?: number
+  }
   scan: { checked: number; pending: number; unavailable: number; found: number }
+  telegram_forms: Array<{ title: string; url: string; telegram_url: string }>
   failed_sources: string[]
 }
 const labels: Record<Status, string> = {
@@ -41,17 +57,23 @@ const panel = shallowRef<HTMLElement | null>(null)
 const recipientField = shallowRef<HTMLInputElement | null>(null)
 const subjectField = shallowRef<HTMLInputElement | null>(null)
 const resumeField = shallowRef<HTMLInputElement | null>(null)
+const uploadLanguage = shallowRef<ApplicationLanguage>('ru')
+const language = shallowRef<ApplicationLanguage>('ru')
+const languages = { ru: 'Русский (RU)', en: 'Английский (EN)' } as const
 const mailbox = shallowRef<Mailbox | null>(null)
 const telegramBox = shallowRef<Mailbox | null>(null)
 const channel = shallowRef<DeliveryChannel>('mail')
 const inTelegram = computed(() => channel.value === 'telegram')
 const connected = computed(() => inTelegram.value ? telegramBox.value?.ready : mailbox.value?.ready)
-const resume = computed(() => mailbox.value?.resume ?? telegramBox.value?.resume)
+const resumes = computed(() => mailbox.value?.resumes ?? telegramBox.value?.resumes ?? {})
+const resume = computed(() => resumes.value[language.value])
+const hasResume = computed(() => Object.keys(resumes.value).length > 0)
 const outbox = computed(() => [
   ...(mailbox.value?.items ?? []).map(item => ({ ...item, channel: 'mail' as const })),
   ...(telegramBox.value?.items ?? []).map(item => ({ ...item, channel: 'telegram' as const })),
 ].sort((a, b) => b.updated_at.localeCompare(a.updated_at)))
 const mailboxError = shallowRef('')
+const loadingMailbox = shallowRef(true)
 const subject = shallowRef('')
 const body = shallowRef('')
 const recipient = shallowRef('')
@@ -59,11 +81,13 @@ const checkingContact = shallowRef(false)
 const foundContact = shallowRef<{ email: string; telegram_url: string } | null>(null)
 const contactHint = shallowRef('')
 const when = shallowRef('')
-const working = shallowRef(false)
+const action = shallowRef<Action | null>(null)
+const working = computed(() => action.value !== null)
 const message = shallowRef('')
 const error = shallowRef('')
-const templates = shallowRef<Partial<Record<DeliveryChannel, MailTemplate>>>({})
-const template = computed(() => templates.value[channel.value])
+const templates = shallowRef<Partial<Record<TemplateKey, MailTemplate>>>({})
+const templateKey = computed<TemplateKey>(() => `${channel.value}:${language.value}`)
+const template = computed(() => templates.value[templateKey.value])
 const editingTemplate = shallowRef(false)
 const batchOpen = shallowRef(false)
 const hhBatchOpen = shallowRef(false)
@@ -71,6 +95,22 @@ const batchMode = shallowRef<DeliveryChannel>('mail')
 const batchEndpoint = computed(() => '/api/' + batchMode.value + '/batch')
 const period = shallowRef<Exclude<Age, 'all'>>('24h')
 const preview = shallowRef<BatchPreview | null>(null)
+const scanProcessed = computed(() => (preview.value?.scan.checked ?? 0) + (preview.value?.scan.unavailable ?? 0))
+const scanTotal = computed(() => scanProcessed.value + (preview.value?.scan.pending ?? 0))
+const queue = computed(() => {
+  const now = Date.now()
+  const sending = outbox.value.filter(item => item.status === 'sending')
+  const waiting = outbox.value.filter(item => item.status === 'queued' && Date.parse(item.send_at) <= now)
+  const scheduled = outbox.value.filter(item => item.status === 'queued' && Date.parse(item.send_at) > now)
+    .sort((a, b) => a.send_at.localeCompare(b.send_at))
+  const ready = waiting.some(item => item.channel === 'mail' ? mailbox.value?.ready : telegramBox.value?.ready)
+  return { sending, waiting, scheduled, ready }
+})
+const operationLabels: Record<Action, string> = {
+  template: 'Сохраняем шаблон…', enqueue: 'Ставим отклик в очередь…', upload: 'Загружаем PDF…',
+  prepare: 'Проверяем страницы вакансий…', confirm: 'Добавляем отклики в очередь…', cancel: 'Отменяем отправку…',
+}
+const operationLabel = computed(() => action.value ? operationLabels[action.value] : 'Выполняем операцию…')
 const batchQuery = computed(() => {
   if (!props.query) return ''
   const query = new URLSearchParams(props.query)
@@ -79,25 +119,28 @@ const batchQuery = computed(() => {
 })
 let poll: number | undefined
 
-function telegramHandle(value: string) {
-  const username = value.trim().match(/^(?:@|https:\/\/t\.me\/)?([a-z][a-z0-9_]{4,31})\/?$/i)
-  return username ? username[1] : ''
-}
-
-const telegramLink = computed(() => {
-  const handle = telegramHandle(recipient.value)
-  return handle ? 'https://t.me/' + handle : ''
+const telegramTarget = computed(() => {
+  const current = telegramContact(recipient.value)
+  const advertised = telegramContact(foundContact.value?.telegram_url || job.value?.telegram_url || '')
+  return current && advertised?.handle === current.handle && advertised.start && !current.start ? advertised : current
 })
+const telegramLink = computed(() => telegramTarget.value?.url || '')
 
 function selectChannel(value: DeliveryChannel) {
   const changed = channel.value !== value
   channel.value = value
   const vacancy = job.value
-  const telegram = telegramHandle(foundContact.value?.telegram_url || vacancy?.telegram_url || '')
+  const telegram = telegramContact(foundContact.value?.telegram_url || vacancy?.telegram_url || '')
   recipient.value = value === 'telegram'
-    ? (telegram ? '@' + telegram : '')
+    ? (telegram ? (telegram.start ? telegram.url : '@' + telegram.handle) : '')
     : foundContact.value?.email || vacancy?.application_email || ''
-  if (changed) fillEditor()
+  if (changed) showTemplate()
+}
+
+function selectLanguage(value: ApplicationLanguage) {
+  language.value = value
+  error.value = ''
+  showTemplate()
 }
 
 async function copyText(text: string) {
@@ -110,8 +153,9 @@ async function copyText(text: string) {
 }
 
 function render(text: string, vacancy: Vacancy) {
+  const company = vacancy.company.trim() || (language.value === 'en' ? 'hiring' : 'по подбору персонала')
   return text.replace(/\{vacancy\}|\{company\}/g, token =>
-    token === '{vacancy}' ? vacancy.title : vacancy.company.trim() || 'по подбору персонала')
+    token === '{vacancy}' ? vacancy.title : company)
 }
 
 async function requireSuccess(response: Response, fallback: string) {
@@ -146,38 +190,54 @@ async function refreshMailbox() {
 
 function fillEditor() {
   const current = job.value
-  if (!template.value) return
+  if (!template.value) {
+    subject.value = ''
+    body.value = ''
+    return
+  }
   subject.value = current
     ? render(template.value.subject, current).trim().replace(/\s+/g, ' ')
     : template.value.subject
   body.value = current ? render(template.value.body, current) : template.value.body
 }
 
-async function loadTemplate(target: DeliveryChannel = channel.value) {
+function showTemplate() {
+  fillEditor()
+  if (!template.value) void loadTemplate()
+}
+
+async function loadTemplate() {
+  const key = templateKey.value
+  const path = `/api/${channel.value}/template?language=${language.value}`
   try {
-    const response = await requireSuccess(await fetch('/api/' + target + '/template'), 'Не удалось загрузить шаблон.')
+    const response = await requireSuccess(await fetch(path), 'Не удалось загрузить шаблон.')
     const data: MailTemplate = await response.json()
-    templates.value = { ...templates.value, [target]: data }
-    if (channel.value === target) fillEditor()
+    if (templates.value[key]) return
+    templates.value = { ...templates.value, [key]: data }
+    if (templateKey.value === key && (job.value || editingTemplate.value)) fillEditor()
   } catch {
-    error.value = 'Не удалось загрузить сохранённый шаблон.'
+    if (templateKey.value === key) error.value = 'Не удалось загрузить сохранённый шаблон.'
   }
 }
 
 async function startEditor() {
   const vacancy = job.value
   foundContact.value = null
-  if (vacancy) selectChannel(vacancy.telegram_url && !vacancy.application_email ? 'telegram' : 'mail')
+  if (vacancy) {
+    language.value = vacancy.application_language
+    channel.value = vacancy.telegram_url && !vacancy.application_email ? 'telegram' : 'mail'
+    selectChannel(channel.value)
+  }
   checkingContact.value = !!vacancy && !vacancy.source.startsWith('telegram:')
   contactHint.value = ''
   when.value = ''
-  fillEditor()
   error.value = ''
   message.value = ''
   editingTemplate.value = !job.value
   batchOpen.value = false
   hhBatchOpen.value = false
   preview.value = null
+  showTemplate()
   await nextTick()
   panel.value?.scrollIntoView({ block: 'start' })
   const field = job.value && (!recipient.value || inTelegram.value) ? recipientField : subjectField
@@ -208,33 +268,38 @@ onMounted(async () => {
       void refreshMailbox()
     }
   }, 4000)
-  await Promise.all([refreshMailbox(), loadTemplate('mail'), loadTemplate('telegram')])
+  try {
+    await refreshMailbox()
+  } finally {
+    loadingMailbox.value = false
+  }
 })
 onUnmounted(() => { if (poll !== undefined) window.clearInterval(poll) })
 
 async function saveTemplate() {
-  working.value = true
+  action.value = 'template'
   error.value = ''
   message.value = ''
   try {
-    const target = channel.value
+    const key = templateKey.value
     const data = { subject: subject.value, body: body.value }
-    await requireSuccess(await fetch('/api/' + target + '/template', {
+    await requireSuccess(await fetch(`/api/${channel.value}/template?language=${language.value}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
     }), 'Не удалось сохранить шаблон.')
-    templates.value = { ...templates.value, [target]: data }
+    templates.value = { ...templates.value, [key]: data }
     message.value = 'Шаблон сохранён.'
   } catch (reason) {
     feedback(reason, 'Не удалось сохранить шаблон.')
   } finally {
-    working.value = false
+    action.value = null
   }
 }
 
 async function enqueue() {
   const vacancy = job.value
-  if (!vacancy || !connected.value || !resume.value || working.value) return
-  working.value = true
+  if (!vacancy || !connected.value || !resume.value || working.value ||
+      (inTelegram.value && (checkingContact.value || !telegramTarget.value || telegramTarget.value.manual))) return
+  action.value = 'enqueue'
   error.value = ''
   message.value = ''
   try {
@@ -244,6 +309,7 @@ async function enqueue() {
       body: JSON.stringify({
         url, title, source, company, recipient: recipient.value,
         subject: subject.value, body: body.value,
+        language: language.value, resume_id: resume.value.id,
         send_at: when.value ? new Date(when.value).toISOString() : null,
       }),
     }), 'Проверьте поля письма.')
@@ -252,9 +318,15 @@ async function enqueue() {
     message.value = 'Отклик поставлен в очередь.'
   } catch (reason) {
     feedback(reason, 'Не удалось поставить письмо в очередь.')
+    await refreshMailbox()
   } finally {
-    working.value = false
+    action.value = null
   }
+}
+
+function chooseResume(value: ApplicationLanguage) {
+  uploadLanguage.value = value
+  resumeField.value?.click()
 }
 
 async function uploadResume(event: Event) {
@@ -268,18 +340,19 @@ async function uploadResume(event: Event) {
     error.value = 'Максимальный размер PDF — 5 МБ.'
     return
   }
-  working.value = true
+  action.value = 'upload'
   try {
-    await requireSuccess(await fetch('/api/mail/resume?' + new URLSearchParams({ filename: file.name }), {
+    const target = uploadLanguage.value
+    await requireSuccess(await fetch('/api/mail/resume?' + new URLSearchParams({ filename: file.name, language: target }), {
       method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: file,
     }), 'Не удалось загрузить резюме.')
     preview.value = null
     await refreshMailbox()
-    message.value = 'Резюме загружено и будет прикреплено к новым письмам.'
+    message.value = `Резюме ${target.toUpperCase()} загружено.`
   } catch (reason) {
     feedback(reason, 'Не удалось загрузить резюме.')
   } finally {
-    working.value = false
+    action.value = null
   }
 }
 
@@ -310,10 +383,10 @@ async function prepareBatch() {
   const query = batchQuery.value
   const snapshotAt = props.snapshotAt
   const target = batchEndpoint.value
-  if (!query || (batchMode.value !== 'telegram' && !connected.value) || !resume.value || props.searchBusy || working.value) return
+  if (!query || (batchMode.value !== 'telegram' && !connected.value) || !hasResume.value || props.searchBusy || working.value) return
   error.value = ''
   message.value = ''
-  working.value = true
+  action.value = 'prepare'
   try {
     do {
       const response = await requireSuccess(await fetch(target + '/preview?' + query, {
@@ -326,14 +399,14 @@ async function prepareBatch() {
   } catch (reason) {
     feedback(reason, 'Не удалось подготовить список получателей.')
   } finally {
-    working.value = false
+    action.value = null
   }
 }
 
 async function confirmBatch() {
   const id = preview.value?.id
   if (!id || !connected.value || props.searchBusy || working.value) return
-  working.value = true
+  action.value = 'confirm'
   error.value = ''
   message.value = ''
   try {
@@ -349,12 +422,12 @@ async function confirmBatch() {
   } catch (reason) {
     feedback(reason, 'Не удалось поставить письма в очередь.')
   } finally {
-    working.value = false
+    action.value = null
   }
 }
 
 async function cancel(id: string, target: DeliveryChannel) {
-  working.value = true
+  action.value = 'cancel'
   error.value = ''
   try {
     const response = await fetch('/api/' + target + '/' + id, { method: 'DELETE' })
@@ -363,7 +436,7 @@ async function cancel(id: string, target: DeliveryChannel) {
     error.value = 'Не удалось отменить письмо. Проверьте его текущий статус.'
   } finally {
     await refreshMailbox()
-    working.value = false
+    action.value = null
   }
 }
 </script>
@@ -394,12 +467,21 @@ async function cancel(id: string, target: DeliveryChannel) {
       <p role="alert">{{ mailboxError }}</p>
       <button class="button" type="button" @click="refreshMailbox">Повторить</button>
     </div>
-    <div class="mail-resume mail-actions">
+    <OperationProgress v-if="loadingMailbox" label="Загружаем очередь и историю откликов…" />
+    <OperationProgress v-if="working" :label="operationLabel" />
+    <OperationProgress v-if="queue.sending.length || queue.waiting.length"
+      :label="`Очередь отправки · сейчас ${queue.sending.length}, ожидают ${queue.waiting.length}`" />
+    <div class="mail-resume">
       <input ref="resumeField" type="file" accept=".pdf,application/pdf" hidden @change="uploadResume" />
-      <button class="button" type="button" :disabled="working" @click="resumeField?.click()">
-        {{ resume ? 'Заменить резюме' : 'Загрузить резюме' }}
-      </button>
-      <span>{{ resume?.filename || 'PDF до 5 МБ' }}</span>
+      <div v-for="(label, code) in languages" :key="code" class="mail-resume-option">
+        <div>
+          <strong>Резюме · {{ label }}</strong>
+          <p>{{ resumes[code]?.filename || 'PDF до 5 МБ' }}</p>
+        </div>
+        <button class="button" type="button" :disabled="working" @click="chooseResume(code)">
+          {{ resumes[code] ? 'Заменить' : 'Загрузить' }} {{ code.toUpperCase() }}
+        </button>
+      </div>
     </div>
     <form v-if="job || editingTemplate" class="mail-form" @submit.prevent="job ? enqueue() : saveTemplate()">
       <h3>{{ job ? job.title : 'Шаблон сопроводительного письма' }}</h3>
@@ -413,6 +495,14 @@ async function cancel(id: string, target: DeliveryChannel) {
           </select>
         </span>
       </label>
+      <label>{{ job ? 'Язык письма и резюме' : 'Язык шаблона' }}
+        <span class="select-control">
+          <select :value="language" :disabled="working"
+            @change="selectLanguage(($event.target as HTMLSelectElement).value as ApplicationLanguage)">
+            <option v-for="(label, code) in languages" :key="code" :value="code">{{ label }}</option>
+          </select>
+        </span>
+      </label>
       <label v-if="job">
         Получатель
         <small v-if="checkingContact" role="status">Проверяем страницу вакансии…</small>
@@ -420,6 +510,10 @@ async function cancel(id: string, target: DeliveryChannel) {
         <input ref="recipientField" v-model="recipient" :type="inTelegram ? 'text' : 'email'"
           :placeholder="inTelegram ? '@recruiter' : 'hr@example.org'" required maxlength="254" />
       </label>
+      <p v-if="job && inTelegram && telegramTarget?.manual" class="journal-message">
+        Этот адрес ведёт на Telegram-бота. Личный аккаунт не может отправить ему PDF от своего имени.
+        Откройте ссылку и нажмите Start, чтобы заполнить анкету бота.
+      </p>
       <label v-if="!job || !inTelegram">Тема<input ref="subjectField" v-model="subject" :disabled="!template || working" required maxlength="500" /></label>
       <label>{{ job && inTelegram ? 'Сообщение Telegram' : 'Сопроводительное письмо' }}
         <small v-if="job && inTelegram">{{ body.length }} из 1024 символов для подписи к PDF</small>
@@ -429,10 +523,10 @@ async function cancel(id: string, target: DeliveryChannel) {
         Время отправки <small>Оставьте пустым для отправки сейчас. Время местное.</small>
         <input v-model="when" type="datetime-local" />
       </label>
-      <p v-if="job">{{ resume ? 'Приложение · ' + resume.filename : 'Загрузите PDF для отправки отклика.' }}</p>
+      <p v-if="job" role="status">{{ resume ? 'Приложение · ' + resume.filename : `Загрузите резюме ${language.toUpperCase()} в PDF.` }}</p>
       <div class="mail-actions">
         <button v-if="job" class="button primary" type="submit"
-          :disabled="working || !template || !connected || !resume || (inTelegram && (!telegramLink || body.length > 1024))">
+          :disabled="working || !template || !connected || !resume || (inTelegram && (!telegramLink || telegramTarget?.manual || body.length > 1024))">
           {{ when ? 'Запланировать отправку' : 'Поставить в очередь' }}
         </button>
         <button v-else class="button primary" type="submit" :disabled="working || !template">Сохранить шаблон</button>
@@ -455,32 +549,47 @@ async function cancel(id: string, target: DeliveryChannel) {
           </select>
         </span>
       </label>
-      <p v-if="!resume">Загрузите PDF, чтобы подготовить рассылку.</p>
+      <p v-if="!hasResume">Загрузите PDF, чтобы подготовить рассылку.</p>
       <p v-else-if="!query && !searchBusy">Выполните поиск вакансий, чтобы подготовить рассылку.</p>
       <div class="mail-actions">
         <button class="button" type="submit"
-          :disabled="working || searchBusy || !query || (batchMode !== 'telegram' && !connected) || !resume">
+          :disabled="working || searchBusy || !query || (batchMode !== 'telegram' && !connected) || !hasResume">
           {{ working ? 'Проверяем страницы…' : preview?.scan.pending ? 'Проверить ещё страницы' : 'Сформировать список получателей' }}
         </button>
       </div>
+      <OperationProgress v-if="working && action === 'prepare'" label="Проверяем страницы и ищем контакты…" />
       <div v-if="preview" class="mail-batch-preview">
-        <p role="status">Получателей · {{ preview.items.length }} · Резюме · {{ preview.resume.filename }}</p>
+        <p role="status">Получателей · {{ preview.items.length }}</p>
         <p>Данные поиска · <time :datetime="preview.fetched_at">{{ formatDate(preview.fetched_at, true) }}</time></p>
         <p>{{ batchMode === 'telegram' ? 'Без контакта Telegram' : 'Без адреса' }} ·
           {{ preview.skipped.no_telegram ?? preview.skipped.no_email }} · В журнале или очереди · {{ preview.skipped.already_applied }}</p>
         <p v-if="preview.skipped.duplicate_recipient">Повторных контактов · {{ preview.skipped.duplicate_recipient }}</p>
         <p v-if="preview.skipped.caption_too_long">Подпись к PDF длиннее 1024 символов · {{ preview.skipped.caption_too_long }}</p>
+        <p v-if="preview.skipped.missing_resume_ru">Без резюме RU · {{ preview.skipped.missing_resume_ru }}</p>
+        <p v-if="preview.skipped.missing_resume_en">Без резюме EN · {{ preview.skipped.missing_resume_en }}</p>
         <p v-if="preview.scan.checked">Дополнительно найдено на сайтах вакансий · {{ preview.scan.found }} из {{ preview.scan.checked }} проверенных</p>
         <p v-if="preview.scan.pending" role="status">Осталось проверить страниц · {{ preview.scan.pending }}</p>
+        <OperationProgress v-if="action === 'prepare' && scanTotal"
+          label="Проверка страниц вакансий" :value="scanProcessed" :total="scanTotal" />
         <p v-if="preview.scan.unavailable">Страниц недоступно · {{ preview.scan.unavailable }}</p>
         <p v-if="preview.failed_sources.length" role="status">Недоступных источников · {{ preview.failed_sources.length }}</p>
+        <div v-if="preview.telegram_forms?.length" class="journal-message">
+          <strong>Отклик через Telegram-бота</strong>
+          <p>Эти контакты требуют ручного запуска анкеты. Личная рассылка PDF к ним не применяется.</p>
+          <ul class="mail-batch-list">
+            <li v-for="item in preview.telegram_forms" :key="item.url + item.telegram_url">
+              <a :href="item.telegram_url" target="_blank" rel="noopener noreferrer">{{ item.title }} · Открыть бота ↗</a>
+            </li>
+          </ul>
+        </div>
         <details v-if="preview.items.length" class="application-list batch-recipients" open>
           <summary>Вакансии для отклика</summary>
           <ul class="mail-batch-list">
             <li v-for="item in preview.items" :key="item.url">
               <details class="mail-preview">
-                <summary>{{ item.title }}{{ item.company ? ' · ' + item.company : '' }} · {{ item.recipient }} · {{ item.channel === 'telegram' ? 'Telegram' : 'SMTP' }}</summary>
+                <summary>{{ item.title }}{{ item.company ? ' · ' + item.company : '' }} · {{ item.recipient }} · {{ item.channel === 'telegram' ? 'Telegram' : 'SMTP' }} · {{ item.language.toUpperCase() }}</summary>
                 <h3 v-if="item.channel === 'email'">{{ item.subject }}</h3>
+                <p>Приложение · {{ item.resume_filename }}</p>
                 <p>{{ item.body }}</p>
                 <div class="mail-actions">
                   <a :href="item.url" target="_blank" rel="noopener noreferrer">Открыть вакансию ↗</a>

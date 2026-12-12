@@ -16,6 +16,11 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ page: [value: number]; reset: []; compose: [job: Vacancy] }>()
 const pages = computed(() => Math.max(1, Math.ceil((props.data?.total ?? 0) / (props.data?.page_size ?? 12))))
+
+function applicationsFor(job: Vacancy) {
+  return [job.key, ...(job.aliases ?? [])]
+    .flatMap(key => props.applications.get(key) ?? [])
+}
 </script>
 
 <template>
@@ -49,7 +54,7 @@ const pages = computed(() => Math.max(1, Math.ceil((props.data?.total ?? 0) / (p
           <ul v-if="job.tags.length" class="tags" aria-label="Теги вакансии">
             <li v-for="tag in [...new Set(job.tags)].slice(0, 4)" :key="tag">{{ tag }}</li>
           </ul>
-          <ApplicationControl :job="job" :entries="props.applications.get(job.key)"
+          <ApplicationControl :job="job" :entries="applicationsFor(job)"
             :unavailable="props.applicationsUnavailable" :save="props.recordApplication" @compose="emit('compose', $event)" />
         </div>
         <div class="vacancy-details">

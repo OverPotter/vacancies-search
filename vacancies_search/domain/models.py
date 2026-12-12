@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -12,6 +12,23 @@ ENGLISH_OPTIONS = ("any", "required", "not-required", "unknown")
 BELARUS_OPTIONS = ("any", "yes", "no", "unknown")
 LOCATION_STATUS = ("any", "known", "unknown")
 WORK_MODES = ("any", "remote", "hybrid", "office", "unknown")
+
+
+def canonical_job_url(value: str) -> str:
+    try:
+        url = urlsplit(value)
+        if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
+            return ""
+    except ValueError:
+        return ""
+    query = urlencode(
+        sorted(
+            (key, value)
+            for key, value in parse_qsl(url.query, keep_blank_values=True)
+            if not key.lower().startswith("utm_")
+        )
+    )
+    return urlunsplit((url.scheme.lower(), url.netloc.lower(), url.path.rstrip("/"), query, ""))
 
 
 @dataclass(frozen=True)
@@ -36,20 +53,7 @@ class Job:
 
     @property
     def key(self) -> str:
-        try:
-            url = urlsplit(self.url)
-            if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
-                return ""
-        except ValueError:
-            return ""
-        query = urlencode(
-            sorted(
-                (key, value)
-                for key, value in parse_qsl(url.query, keep_blank_values=True)
-                if not key.lower().startswith("utm_")
-            )
-        )
-        return urlunsplit((url.scheme.lower(), url.netloc.lower(), url.path.rstrip("/"), query, ""))
+        return canonical_job_url(self.url)
 
 
 @dataclass(frozen=True)
@@ -93,7 +97,11 @@ class SearchResult:
     sources_succeeded: tuple[str, ...]
     fetched_at: datetime
     total: int
+    aliases: dict[str, tuple[str, ...]] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def jobs(self) -> list[Job]:
         return [job for jobs in self.buckets.values() for job in jobs]
+
+    def is_listed_in(self, job: Job, keys: set[str]) -> bool:
+        return job.key in keys or not keys.isdisjoint(self.aliases.get(job.key, ()))

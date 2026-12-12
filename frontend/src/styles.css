@@ -295,13 +295,21 @@ h2 { font-size: 17px; font-weight: 730; letter-spacing: -.025em; }
 .compose-link { margin-inline-start: 10px; min-height: 31px; }
 .application-options { display: grid; justify-items: start; gap: 5px; font-size: 13px; overflow-wrap: anywhere; }
 #mail .results-header { flex-wrap: wrap; }
-.mail-resume { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.mail-resume {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr)); gap: 8px;
+  padding: 14px 18px; border-bottom: 1px solid var(--line);
+}
+.mail-resume-option {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  font-size: 13px;
+}
+.mail-resume-option p { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
 .telegram-connection { padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .telegram-connection-header { justify-content: space-between; }
 .telegram-connection-header p { color: var(--muted); font-size: 13px; margin-top: 4px; }
 .telegram-connection .telegram-connection-form { padding: 14px 0 0; max-width: 420px; }
 .mail-resume input[hidden] { display: none; }
-.mail-resume span { font-size: 13px; overflow-wrap: anywhere; }
 .mail-form { padding: 18px; display: grid; gap: 12px; max-width: 720px; }
 .mail-form h3 { font-size: 15px; }
 .mail-form p, .mail-form small { color: var(--muted); font-size: 12px; line-height: 1.5; }

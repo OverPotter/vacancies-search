@@ -22,6 +22,7 @@ from vacancies_search.application.search import SearchService, VacancySource
 from pydantic import BaseModel, Field
 
 from vacancies_search.domain.apply import https_url
+from vacancies_search.domain.mail import application_language
 from vacancies_search.domain.models import AGE_WINDOWS, BUCKETS, Job, SearchRequest, SearchResult
 from vacancies_search.domain.policies import geographic_location
 from vacancies_search.infrastructure.catalog import DEFAULT_SOURCES, custom_feeds, select_sources
@@ -315,7 +316,7 @@ def _dashboard_payload(
     cached: CachedSnapshot, request: SearchRequest, now: datetime, page: int, applied_keys: set[str],
 ) -> dict:
     snapshot = cached.snapshot
-    available = snapshot.select(SearchRequest(keywords=request.keywords, hh_areas=request.hh_areas), now)
+    available = list(snapshot.matching_jobs(SearchRequest(keywords=request.keywords, hh_areas=request.hh_areas), now))
     filtered = snapshot.select(replace(request, age="all", limit=None), now)
     counts = {key: len(rows) for key, rows in filtered.buckets.items()}
     active = {
@@ -333,26 +334,28 @@ def _dashboard_payload(
         row["apply_url"] = options.site_url
         row["telegram_url"] = options.telegram_url
         row["apply_provider"] = options.provider
+        row["application_language"] = application_language(job)
         row["key"] = job.key
+        row["aliases"] = filtered.aliases.get(job.key, ())
         row["summary"] = short_description(job, request.keywords)
         row["geography"] = geographic_location(job)
         row["published_at"] = job.published_at.isoformat() if job.published_at and job.published_at <= now else None
         row["updated_at"] = job.updated_at.isoformat() if job.updated_at else None
         page_jobs.append(row)
 
-    tags = Counter(tag for job in available.jobs for tag in job.tags if tag)
-    locations = {part for job in available.jobs for part in geographic_location(job).split(", ") if part}
+    tags = Counter(tag for job in available for tag in job.tags if tag)
+    locations = {part for job in available for part in geographic_location(job).split(", ") if part}
     return {
         "jobs": page_jobs,
         "total": len(jobs),
-        "applied_total": sum(job.key in applied_keys for job in jobs),
+        "applied_total": sum(filtered.is_listed_in(job, applied_keys) for job in jobs),
         "page": page,
         "page_size": limit,
         "counts": counts,
         "facets": {
             "locations": sorted(locations, key=str.casefold),
             "tags": [tag for tag, _ in tags.most_common()],
-            "sources": sorted({job.source for job in available.jobs}),
+            "sources": sorted({job.source for job in available}),
         },
         "sources_succeeded": snapshot.sources_succeeded,
         "source_errors": snapshot.source_errors,

@@ -13,6 +13,7 @@ from vacancies_search.infrastructure.ats import GreenhouseSource
 from vacancies_search.infrastructure.catalog import select_sources
 from vacancies_search.infrastructure.feeds import RssSource
 from vacancies_search.infrastructure.hh_auth import _request_token, hh_headers
+from vacancies_search.infrastructure.international import DevITJobsSource, WorkingNomadsSource
 from vacancies_search.infrastructure.job_boards import HhSource, HimalayasSource, TrudVsemSource
 from vacancies_search.infrastructure.normalization import parse_datetime
 from vacancies_search.infrastructure.telegram import TelegramSource
@@ -138,6 +139,53 @@ class AdapterTests(TestCase):
         self.assertEqual([source.name for source in select_sources(["habr", "ashby:linear"])], ["habr", "ashby:linear"])
         with self.assertRaises(ValueError):
             select_sources(["greenhouse:../other"])
+
+    def test_working_nomads_keeps_publication_and_remote_restriction(self):
+        rows = [{"title": "Backend Developer", "company_name": "Example",
+                 "url": "https://www.workingnomads.com/job/go/42/", "location": "CET ± 3 hours",
+                 "description": "<p>Build APIs</p>", "tags": "api, python",
+                 "pub_date": "2026-12-04T05:00:00-05:00"}]
+        with patch("vacancies_search.infrastructure.international.request_json", return_value=rows):
+            job, = WorkingNomadsSource().fetch(SearchRequest(keywords=("Python",)))
+        self.assertEqual((job.company, job.work_mode, job.location), ("Example", "remote", "CET ± 3 hours"))
+        self.assertEqual(job.published_at, datetime(2026, 12, 4, 10, tzinfo=timezone.utc))
+
+    def test_devitjobs_keeps_rss_description_and_falls_back_when_optional_metadata_fails(self):
+        payload = b"""<rss><channel><item><title>Python Engineer @ Acme [100k]</title>
+          <link>https://devitjobs.com/jobs/acme-python?utm_source=our_rss_feed</link>
+          <pubDate>Fri, 04 Dec 2026 10:00:00 GMT</pubDate>
+          <description><![CDATA[<p>English B2 required</p>]]></description></item></channel></rss>"""
+        rows = [{"jobUrl": "acme-python", "actualCity": "Toronto", "stateCategory": "Canada",
+                 "workplace": "hybrid", "technologies": ["Python", "Docker"],
+                 "activeFrom": "2026-12-09T10:00:00Z"}]
+        source = DevITJobsSource("devitjobs_na", "https://devitjobs.com")
+        with patch("vacancies_search.infrastructure.feeds.open_url", side_effect=lambda _: BytesIO(payload)), patch(
+            "vacancies_search.infrastructure.international.request_json", side_effect=[rows, TimeoutError()],
+        ):
+            job, = source.fetch(SearchRequest(keywords=("Python",)))
+            fallback, = source.fetch(SearchRequest(keywords=("Python",)))
+        self.assertEqual((job.title, job.company, job.location), ("Python Engineer", "Acme", "Toronto, Canada"))
+        self.assertEqual((job.work_mode, job.description, job.tags), ("hybrid", "English B2 required", ("Python", "Docker")))
+        self.assertEqual(job.published_at, datetime(2026, 12, 4, 10, tzinfo=timezone.utc))
+        self.assertEqual((fallback.title, fallback.company, fallback.work_mode), ("Python Engineer", "Acme", "unknown"))
+
+    def test_international_telegram_channels_keep_original_listing_links(self):
+        cases = (
+            ("remote_python_jobs", "Company name: Acme<br>Title: Python Developer<br>Job description: Build APIs<br>"
+             "Location: Worldwide<br>Remote: Yes<br><a href='https://example.test/1'>👉 ( Job Description &amp; Apply ) 👈</a>",
+             "Worldwide", "https://example.test/1"),
+            ("dev_jobs_remote", "💼 Python Developer<br>🏢 Acme<br>🛠 Python<br>"
+             "📌 <a href='https://example.test/1?utm_source=a&amp;amp;utm_medium=b'>Apply for Position</a>",
+             "", "https://example.test/1?utm_source=a&utm_medium=b"),
+        )
+        for channel, formatted, location, apply in cases:
+            with self.subTest(channel=channel):
+                payload = f'<div class="tgme_widget_message" data-post="{channel}/1"><div class="tgme_widget_message_text">{formatted}</div></div>'
+                source, = select_sources([f"telegram:{channel}"])
+                with patch("vacancies_search.infrastructure.telegram.open_url", return_value=BytesIO(payload.encode())):
+                    job, = source.fetch(SearchRequest())
+                self.assertEqual((job.title, job.company, job.location), ("Python Developer", "Acme", location))
+                self.assertEqual((job.work_mode, job.apply_url), ("remote", apply))
 
     def test_telegram_public_page_is_normalized(self):
         payload = '''<div class="tgme_widget_message_wrap"><div class="tgme_widget_message text_not_supported_wrap" data-post="python/123"><div class="tgme_widget_message_text js-message_text"><b>Python Developer</b><br>Формат работы: удалённо<br>Remote Python role</div><span class="tgme_widget_message_meta"><a class="tgme_widget_message_date" href="https://t.me/python/123"><time class="time" datetime="2026-12-04T10:00:00+00:00">10:00</time></a></span></div></div>'''.encode()

@@ -14,6 +14,9 @@ from vacancies_search.domain.models import Job
 from .apply_pages import direct_options, inspect_page, supported_page
 
 
+CONTACT_CACHE_VERSION = "contacts-v2:"
+
+
 class PublicApplications:
     def __init__(self, path: Path):
         self.path = path
@@ -32,10 +35,10 @@ class PublicApplications:
         with self.lock:
             with closing(sqlite3.connect(self.path)) as db:
                 cached = {
-                    key: ApplyOptions(**json.loads(payload))
+                    key.removeprefix(CONTACT_CACHE_VERSION): ApplyOptions(**json.loads(payload))
                     for key, payload in db.execute(
-                        "SELECT vacancy_key, payload FROM public_applications WHERE expires_at > ?",
-                        (now.isoformat(),),
+                        "SELECT vacancy_key, payload FROM public_applications WHERE expires_at > ? AND vacancy_key LIKE ?",
+                        (now.isoformat(), CONTACT_CACHE_VERSION + "%"),
                     )
                 }
             for job in jobs:
@@ -44,7 +47,7 @@ class PublicApplications:
                 if direct.email:
                     results[job.key] = replace(direct, status="listed")
                 elif prior:
-                    results[job.key] = replace(prior, telegram_url=direct.telegram_url or prior.telegram_url)
+                    results[job.key] = replace(prior, telegram_url=prior.telegram_url or direct.telegram_url)
                 elif supported_page(job.url):
                     uncached.append(job)
                     results[job.key] = replace(direct, status="pending")
@@ -61,7 +64,8 @@ class PublicApplications:
                     INSERT INTO public_applications VALUES (?, ?, ?)
                     ON CONFLICT(vacancy_key) DO UPDATE SET expires_at = excluded.expires_at, payload = excluded.payload
                 """, [
-                    (key, (now + (timedelta(hours=1) if value.status == "unavailable" else timedelta(days=1))).isoformat(),
+                    (CONTACT_CACHE_VERSION + key,
+                     (now + (timedelta(hours=1) if value.status == "unavailable" else timedelta(days=1))).isoformat(),
                      json.dumps(asdict(value), ensure_ascii=False))
                     for key, value in fresh.items()
                 ])

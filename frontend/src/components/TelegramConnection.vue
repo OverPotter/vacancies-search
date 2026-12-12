@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onMounted, shallowRef, watch } from 'vue'
+import OperationProgress from './OperationProgress.vue'
 
 interface Profile { name: string; username: string; phone_tail: string }
 interface Connection { profile: Profile | null; ready: boolean; detail: string }
@@ -134,6 +135,7 @@ watch(() => props.deliveryReady, () => { void refresh() })
         </button>
         <button class="text-button" type="button" :disabled="busy" @click="close">Закрыть</button>
       </div>
+      <OperationProgress v-if="busy" label="Подключаем Telegram…" />
     </form>
     <p v-if="error" class="journal-message application-error" role="alert">{{ error }}</p>
   </div>

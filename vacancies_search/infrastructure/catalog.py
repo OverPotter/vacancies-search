@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from vacancies_search.application.search import VacancySource
 from .ats import AshbySource, GreenhouseSource, LeverSource
 from .feeds import RssSource
+from .international import DevITJobsSource, WorkingNomadsSource
 from .python_org import PythonOrgSource
 from .job_boards import (
     ArbeitnowSource, HhSource, HimalayasSource, JobicySource,
@@ -26,9 +27,17 @@ PUBLIC_SOURCES = {
     "remotive": RemotiveSource(),
     "pythonorg": PythonOrgSource("pythonorg", "https://www.python.org/jobs/feed/rss/"),
     "wwr": RssSource("wwr", "https://weworkremotely.com/categories/remote-programming-jobs.rss", remote=True),
+    "workingnomads": WorkingNomadsSource(),
+    "devitjobs_uk": DevITJobsSource("devitjobs_uk", "https://devitjobs.uk"),
+    "devitjobs_na": DevITJobsSource("devitjobs_na", "https://devitjobs.com"),
+    "germantechjobs": DevITJobsSource("germantechjobs", "https://germantechjobs.de"),
+    "swissdevjobs": DevITJobsSource("swissdevjobs", "https://swissdevjobs.ch"),
 }
 ATS_SOURCES = {"greenhouse": GreenhouseSource, "ashby": AshbySource, "lever": LeverSource}
-DEFAULT_TELEGRAM = ("job_python", "pythonrabota", "workingincrypto", "python_vakansii_jobs", "jobs404")
+DEFAULT_TELEGRAM = (
+    "job_python", "pythonrabota", "workingincrypto", "python_vakansii_jobs", "jobs404",
+    "remote_python_jobs", "dev_jobs_remote",
+)
 DEFAULT_SOURCES = (*PUBLIC_SOURCES, *(f"telegram:{channel}" for channel in DEFAULT_TELEGRAM))
 
 

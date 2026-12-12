@@ -11,7 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from vacancies_search.domain.apply import ApplyOptions, application_provider, https_url
 from vacancies_search.domain.mail import published_recipient
 from vacancies_search.domain.models import Job
-from vacancies_search.domain.telegram import published_telegram_username, telegram_username
+from vacancies_search.domain.telegram import published_telegram_url, telegram_contact_url
 from .http import USER_AGENT
 from .normalization import mailto_address
 
@@ -32,7 +32,8 @@ _PUBLIC_PATHS = {
 }
 _APPLY_LABEL = re.compile(
     r"^(?:apply(?:\s+(?:now|here|for\s+this\s+(?:job|position)|on\s+company\s+site))?"
-    r"|откликнуться(?:\s+на\s+вакансию)?|отправить\s+резюме|submit\s+(?:your\s+)?application)[\s!→↗.]*$",
+    r"|откликнуться(?:\s+(?:на\s+вакансию|сюда|здесь|тут|в\s+telegram))?"
+    r"|отправить\s+резюме|submit\s+(?:your\s+)?application)[\s!→↗.]*$",
     re.I,
 )
 _APPLICATION_HEADING = re.compile(
@@ -133,10 +134,10 @@ class ApplyLinks(HTMLParser):
             if address and (_APPLY_LABEL.fullmatch(label) or _APPLY_LABEL.fullmatch(accessible_name)
                             or self._contact_section):
                 self.text.append(f"\nApply: {address}\n")
-            if href.startswith(("https://t.me/", "https://telegram.me/")) and (handle := telegram_username(href)):
-                self.text.append(f" (@{handle})")
+            if href.startswith(("https://t.me/", "https://telegram.me/")) and (contact := telegram_contact_url(href)):
+                self.text.append(f" ({contact})")
                 if _APPLY_LABEL.fullmatch(label) or _APPLY_LABEL.fullmatch(accessible_name) or self._contact_section:
-                    self.text.append(f"\nКонтакт: @{handle}\n")
+                    self.text.append(f"\nКонтакт: {contact}\n")
             self._link = None
         if tag in {"h2", "h3", "h4"} and self._heading_start is not None:
             heading = " ".join("".join(self.text[self._heading_start:]).split())
@@ -148,11 +149,11 @@ class ApplyLinks(HTMLParser):
 
 def direct_options(job: Job) -> ApplyOptions:
     advertised_url = https_url(job.apply_url)
-    handle = published_telegram_username(job.description)
+    telegram_url = published_telegram_url(job.description)
     if advertised_url.startswith(("https://t.me/", "https://telegram.me/")):
-        handle = telegram_username(advertised_url) or handle
-        advertised_url = ""
-    telegram_url = f"https://t.me/{handle}" if handle else ""
+        if contact := telegram_contact_url(advertised_url):
+            telegram_url = contact
+            advertised_url = ""
     email = published_recipient(job)
     if not email and job.apply_url.lower().startswith("mailto:"):
         email = published_recipient(replace(job, application_email=mailto_address(job.apply_url)))
@@ -183,6 +184,9 @@ def inspect_html(job: Job, url: str, html: str) -> ApplyOptions:
             ):
                 apply_links.append(target)
     apply_links = list(dict.fromkeys(apply_links))
+    telegram_links = [telegram_contact_url(link) for link in apply_links
+                      if urlsplit(link).hostname in {"t.me", "telegram.me"}]
+    apply_links = [link for link in apply_links if urlsplit(link).hostname not in {"t.me", "telegram.me"}]
     target = ""
     if parsed.hostname == "career.habr.com" and page.guest_form:
         target = urljoin(url, "#guest-response")
@@ -191,11 +195,11 @@ def inspect_html(job: Job, url: str, html: str) -> ApplyOptions:
         target = hosted_forms[0]
     if not target and len(apply_links) == 1:
         target = apply_links[0]
-    telegram_url = base.telegram_url or page_options.telegram_url
-    if target and urlsplit(target).hostname == "t.me":
-        telegram_url, target = target, ""
+    verified_contacts = set(filter(None, telegram_links))
+    telegram_url = (next(iter(verified_contacts)) if len(verified_contacts) == 1 else
+                    page_options.telegram_url or base.telegram_url)
     advertised = https_url(job.apply_url)
-    if advertised == job.url or (advertised and urlsplit(advertised).hostname == "t.me"):
+    if advertised == job.url or (advertised and urlsplit(advertised).hostname in {"t.me", "telegram.me"}):
         advertised = ""
     return ApplyOptions(
         email=base.email or page_options.email,

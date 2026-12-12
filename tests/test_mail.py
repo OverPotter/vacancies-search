@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from vacancies_search.application.mail_worker import deliver_next
 from vacancies_search.application.search import VacancySnapshot
 from vacancies_search.domain.apply import ApplyOptions
-from vacancies_search.domain.mail import DeliveryError, published_recipient
+from vacancies_search.domain.mail import DeliveryError, application_language, published_recipient
 from vacancies_search.domain.models import Job
 from vacancies_search.infrastructure.normalization import clean_text
 from vacancies_search.infrastructure.sqlite_applications import SqliteApplications
@@ -187,8 +187,8 @@ class MailTests(TestCase):
         )), "")
 
     def test_auto_batch_prefers_email_falls_back_to_telegram_and_journals_both(self):
-        emailed = replace(JOB, published_at=self.now)
-        telegram = replace(emailed, url="https://example.test/telegram")
+        emailed = replace(JOB, published_at=self.now, description="Ищем разработчика для команды, которая делает веб-сервисы.")
+        telegram = replace(emailed, url="https://example.test/telegram", description="You will build and maintain public APIs.")
         prior = replace(emailed, url="https://example.test/already")
         snapshot = VacancySnapshot([emailed, telegram, prior], {}, ("habr",), self.now)
         contacts = {
@@ -196,7 +196,7 @@ class MailTests(TestCase):
             telegram.key: ApplyOptions(email="one@example.test", telegram_url="https://t.me/recruiter2"),
         }
         self.applications.record(prior, "hh")
-        self.store.save_resume("resume.pdf", PDF)
+        self.store.save_resume("resume-ru.pdf", PDF)
         with patch.object(SmtpSettings, "from_env", return_value=SETTINGS), patch.object(
             TelegramAccount, "status", return_value=(True, ""),
         ), patch.object(PublicApplications, "resolve", return_value=contacts), patch(
@@ -204,9 +204,20 @@ class MailTests(TestCase):
         ):
             client = TestClient(create_app(self.db), base_url="http://localhost")
             self.addCleanup(client.close)
-            preview = client.post("/api/mail/batch/auto/preview?source=habr&age=24h").raise_for_status().json()
+            path = "/api/mail/batch/auto/preview?source=habr&age=24h"
+            preview = client.post(path).raise_for_status().json()
+            self.assertEqual(preview["skipped"]["missing_resume_en"], 1)
+            self.assertEqual([item["language"] for item in preview["items"]], ["ru"])
+            self.store.save_resume("resume-en.pdf", PDF, "en")
+            preview = client.post(path).raise_for_status().json()
             self.assertEqual([(item["url"], item["channel"]) for item in preview["items"]],
                              [(emailed.url, "email"), (telegram.url, "telegram")])
+            self.assertEqual([(item["language"], item["resume_filename"]) for item in preview["items"]],
+                             [("ru", "resume-ru.pdf"), ("en", "resume-en.pdf")])
+            self.assertTrue(preview["items"][1]["body"].startswith("Hello!"))
+            self.store.save_resume("updated-en.pdf", PDF, "en")
+            self.assertEqual(client.post(f"/api/mail/batch/auto/{preview['id']}/confirm").status_code, 409)
+            preview = client.post(path).raise_for_status().json()
             self.assertEqual(preview["skipped"]["already_applied"], 1)
             self.assertEqual(self.store.list(), [])
             confirm = f"/api/mail/batch/auto/{preview['id']}/confirm"
@@ -217,6 +228,7 @@ class MailTests(TestCase):
             accepted = []
             self.assertTrue(deliver_next(self.store, accepted.append))
             self.assertTrue(deliver_next(SqliteMail(self.db, "telegram"), accepted.append))
+            self.assertEqual([mail.resume.name for mail in accepted], ["resume-ru.pdf", "updated-en.pdf"])
             journal = client.get("/api/applications").raise_for_status().json()
         self.assertEqual([(item["channel"], item["automatic"]) for item in journal],
                          [("telegram", True), ("email", True), ("hh", False)])
@@ -230,8 +242,57 @@ class MailTests(TestCase):
             self.assertEqual(client.put("/api/mail/resume?filename=../resume.pdf", **UPLOAD).status_code, 422)
             self.assertIsNone(client.get("/api/mail").json()["resume"])
 
+    def test_application_language_uses_description_before_title(self):
+        cases = (
+            ("Python Developer", "Опыт работы с Python, будем разрабатывать новые компоненты сервиса.", "ru"),
+            ("Senior Python-разработчик", "", "ru"),
+            ("Python-разработчик", "You will maintain public APIs and build new services.", "en"),
+            ("Backend-Entwickler", "Du entwickelst zusammen mit dem Team neue Schnittstellen.", "en"),
+            ("Python Developer", "Вимоги: досвід роботи та вміння підтримувати сервіси.", "en"),
+            ("Python Developer", "", "en"),
+        )
+        for title, description, expected in cases:
+            with self.subTest(title=title, description=description):
+                self.assertEqual(application_language(replace(JOB, title=title, description=description)), expected)
+
+    def test_http_single_application_pins_the_selected_resume(self):
+        with patch.object(SmtpSettings, "from_env", return_value=SETTINGS):
+            client = TestClient(create_app(self.db), base_url="http://localhost")
+        self.addCleanup(client.close)
+        client.put("/api/mail/resume?filename=ru.pdf&language=ru", **UPLOAD).raise_for_status()
+        payload = {"url": JOB.url, "title": JOB.title, "recipient": "dev@example.test",
+                   "subject": "Application for Python Developer", "body": "Dear Hiring Team,",
+                   "language": "en", "send_at": (self.now + timedelta(hours=1)).isoformat()}
+        self.assertEqual(client.post("/api/mail", json=payload).status_code, 409)
+        en = client.put("/api/mail/resume?filename=en.pdf&language=en", **UPLOAD).raise_for_status().json()
+        template = {"subject": "Application for {vacancy}", "body": "Hello {company}"}
+        client.put("/api/mail/template?language=en", json=template).raise_for_status()
+        self.assertEqual(client.get("/api/mail/template?language=en").json(), template)
+        self.assertTrue(client.get("/api/mail/template?language=ru").json()["subject"].startswith("Отклик"))
+        client.post("/api/mail", json={**payload, "resume_id": en["id"]}).raise_for_status()
+        client.put("/api/mail/resume?filename=en-new.pdf&language=en", **UPLOAD).raise_for_status()
+        second = {**payload, "url": "https://example.test/2", "recipient": "two@example.test", "resume_id": en["id"]}
+        self.assertEqual(client.post("/api/mail", json=second).status_code, 409)
+        self.assertEqual(self.store.claim(self.now + timedelta(hours=2)).resume.name, "en.pdf")
+        resumes = client.get("/api/telegram").raise_for_status().json()["resumes"]
+        self.assertEqual({key: value["filename"] for key, value in resumes.items()}, {"ru": "ru.pdf", "en": "en-new.pdf"})
+
+    def test_legacy_pdf_and_template_are_migrated_to_russian(self):
+        legacy = self.db.with_name("legacy.sqlite3")
+        with closing(sqlite3.connect(legacy)) as db, db:
+            db.execute("CREATE TABLE mail_resumes (id INTEGER PRIMARY KEY, filename TEXT NOT NULL, content BLOB NOT NULL)")
+            db.execute("INSERT INTO mail_resumes VALUES (1, 'legacy.pdf', ?)", (PDF,))
+            db.execute("CREATE TABLE email_template (id INTEGER PRIMARY KEY, subject TEXT NOT NULL, body TEXT NOT NULL)")
+            db.execute("INSERT INTO email_template VALUES (1, 'Старая тема', 'Старый шаблон')")
+        store = SqliteMail(legacy)
+        self.assertEqual(store.resumes()["ru"]["filename"], "legacy.pdf")
+        self.assertNotIn("en", store.resumes())
+        self.assertEqual(store.template("ru")["body"], "Старый шаблон")
+        self.assertTrue(store.template("en")["body"].startswith("Dear"))
+
     def test_batch_uses_all_filtered_pages_and_requires_current_preview(self):
         def dated_job(number, hours, **fields):
+            fields.setdefault("description", "Ищем разработчика веб-сервисов в продуктовую команду.")
             return replace(JOB, url=f"https://example.test/{number}",
                            published_at=self.now - timedelta(hours=hours), **fields)
 

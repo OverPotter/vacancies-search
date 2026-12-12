@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from html.parser import HTMLParser
 from typing import Iterable, Optional
 from urllib.parse import urlsplit
@@ -10,6 +11,7 @@ from urllib.parse import urlsplit
 from vacancies_search.domain.apply import https_url
 from vacancies_search.domain.models import AGE_WINDOWS, Job, SearchRequest
 from vacancies_search.domain.policies import detect_work_mode, detect_work_modes
+from vacancies_search.domain.telegram import telegram_contact_url
 from .http import open_url
 from .normalization import clean_text, mailto_address, parse_datetime
 
@@ -17,7 +19,8 @@ from .normalization import clean_text, mailto_address, parse_datetime
 MAX_PAGES = 3
 JOB_SIGNALS = re.compile(
     r"#вакансия\b|(?:^|\n)(?:📑\s*)?вакансия\s|формат(?: работы)?:|"
-    r"чем предстоит заниматься|откликнуться|(?:^|\n)(?:требуется|hiring)\s",
+    r"чем предстоит заниматься|откликнуться|(?:^|\n)(?:требуется|hiring)\s|"
+    r"(?:^|\n)(?:job description:|📌\s*apply for position)",
     re.IGNORECASE,
 )
 NON_VACANCY = re.compile(
@@ -26,11 +29,11 @@ NON_VACANCY = re.compile(
     re.IGNORECASE,
 )
 FORMAT_LINE = re.compile(r"^(?:формат(?: работы)?|локация|гео)\s*:", re.IGNORECASE)
-LOCATION_LINE = re.compile(r"^(?:локация|гео|местоположение|город)\s*:\s*(.+)", re.IGNORECASE)
-COMPANY_LINE = re.compile(r"^компания\s*:\s*(.+)", re.IGNORECASE)
+LOCATION_LINE = re.compile(r"^(?:локация|гео|местоположение|город|location)\s*:\s*(.+)", re.IGNORECASE)
+COMPANY_LINE = re.compile(r"^(?:(?:компания|company name)\s*:\s*|🏢\s*)(.+)", re.IGNORECASE)
 TAG_LINE = re.compile(r"^(?:\d+\s+)?#")
 TITLE_PREFIX = re.compile(r"^(?:📑\s*)?(?:вакансия\s*[:—-]?|требуется)\s+", re.IGNORECASE)
-APPLY_LINK = re.compile(r"^откликнуться\s+(?:тут|здесь|по ссылке)[.!]?$", re.IGNORECASE)
+APPLY_LINK = re.compile(r"(?:откликнуться\s+(?:тут|здесь|по ссылке)|job description & apply|apply for position)", re.IGNORECASE)
 
 
 @dataclass
@@ -71,10 +74,10 @@ class _PreviewParser(HTMLParser):
         if self._current is not None:
             href = values.get("href") or ""
             if tag == "a" and self._text_depth:
-                self._link_href = href
+                self._link_href = unescape(href)
                 self._contact_link = mailto_address(href)
-                if re.fullmatch(r"https://t\.me/[a-zA-Z][a-zA-Z0-9_]{4,31}", href):
-                    self._contact_link = href
+                if href.startswith(("https://t.me/", "https://telegram.me/")):
+                    self._contact_link = telegram_contact_url(unescape(href)) or self._contact_link
                 self._link_start = len(self._current.parts)
             if tag in {"br", "p", "li"} and self._text_depth:
                 self._current.parts.append("\n")
@@ -85,7 +88,8 @@ class _PreviewParser(HTMLParser):
         if tag == "a" and self._current and self._link_href:
             label = "".join(self._current.parts[self._link_start:])
             prefix = "".join(self._current.parts[:self._link_start]).rsplit("\n", 1)[-1]
-            if APPLY_LINK.fullmatch(clean_text(label)) or APPLY_LINK.fullmatch(clean_text(prefix + label)):
+            if any(APPLY_LINK.fullmatch(re.sub(r"^\W+|\W+$", "", clean_text(value)))
+                   for value in (label, prefix + label)):
                 if target := https_url(self._link_href):
                     self._current.apply_links.add(target)
             if self._contact_link and self._contact_link.casefold() not in label.casefold():
@@ -170,6 +174,14 @@ class TelegramSource:
             company, title = content[:2]
         if self.channel == "jobs404" and " в " in title:
             title, _, company = title.rpartition(" в ")
+        if self.channel == "remote_python_jobs":
+            title = next((line[len("Title:"):].strip() for line in content if line.startswith("Title:")), "")
+            if not title:
+                return None
+        if self.channel == "dev_jobs_remote":
+            if not title.startswith("💼"):
+                return None
+            title = title.removeprefix("💼").strip()
         if match := next((match for line in lines if (match := COMPANY_LINE.match(line))), None):
             company = match[1]
         title = TITLE_PREFIX.sub("", title)
@@ -185,6 +197,8 @@ class TelegramSource:
                 location = conditions.split(". ", 1)[0]
         details = " ".join((title, location, *format_lines))
         modes = detect_work_modes(details)
+        if not modes and (self.channel == "dev_jobs_remote" or "Remote: Yes" in lines):
+            modes = ("remote",)
         headline = next((line.lstrip("💎 ▫️").strip() for line in content if line.startswith("💎")), "")
         return Job(
             source=self.name,

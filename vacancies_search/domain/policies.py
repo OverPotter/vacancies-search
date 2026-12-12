@@ -116,6 +116,15 @@ def detect_work_mode(text: str, explicit_remote: bool = False) -> str:
     return next(iter(detect_work_modes(text)), "unknown")
 
 
+def matches_keywords(job: Job, keywords: tuple[str, ...]) -> bool:
+    text = " ".join((job.title, job.description, " ".join(job.tags))).casefold()
+    for keyword in keywords:
+        term = re.escape(keyword.strip().casefold())
+        if term and not re.search(rf"(?<!\w){term}(?!\w)", text):
+            return False
+    return True
+
+
 def matches_request(job: Job, request: SearchRequest) -> bool:
     if request.source_filter and job.source != request.source_filter:
         return False
@@ -127,11 +136,8 @@ def matches_request(job: Job, request: SearchRequest) -> bool:
         )
         if russian:
             return False
-    text = " ".join((job.title, job.description, " ".join(job.tags))).casefold()
-    for keyword in request.keywords:
-        term = re.escape(keyword.strip().casefold())
-        if term and not re.search(rf"(?<!\w){term}(?!\w)", text):
-            return False
+    if not matches_keywords(job, request.keywords):
+        return False
     if request.company.strip().casefold() not in job.company.casefold():
         return False
     if request.tags:

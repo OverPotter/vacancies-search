@@ -126,6 +126,51 @@ class SearchTests(unittest.TestCase):
         ]
         self.assertEqual(self.search(jobs).total, 2)
 
+    def test_cross_source_repost_counts_once_before_limit_but_matches_each_source(self):
+        original = replace(BASE_JOB, location="Berlin, Germany")
+        repost = replace(
+            original, source="mirror", title="PYTHON–Developer", company=" example ",
+            location="Germany (Berlin)", url="https://mirror.test/python", published_at=NOW - timedelta(hours=2),
+        )
+        another = replace(original, title="Data Engineer", url="https://example.test/2")
+        result = self.search([original, repost, another], limit=2)
+        self.assertEqual(result.total, 2)
+        self.assertEqual(result.jobs, [repost, another])
+        self.assertTrue(result.is_listed_in(repost, {original.key}))
+        result = self.search([original, repost], source_filter="example")
+        self.assertEqual(result.jobs, [original])
+        self.assertTrue(result.is_listed_in(original, {repost.key}))
+
+    def test_similar_titles_keep_separate_companies_locations_and_formats(self):
+        original = replace(BASE_JOB, location="Berlin")
+        variations = (
+            {"company": "Another"}, {"location": "Paris"}, {"work_mode": "hybrid"},
+            {"location": ""}, {"work_mode": "unknown"}, {"company": ""},
+        )
+        jobs = [replace(original, source="mirror", url=f"https://mirror.test/{n}", **attrs)
+                for n, attrs in enumerate(variations)]
+        self.assertEqual(self.search([original, *jobs]).total, len(jobs) + 1)
+
+    def test_repeated_title_with_multiple_openings_in_one_source_is_ambiguous(self):
+        original = replace(BASE_JOB, location="Berlin")
+        separate_opening = replace(original, url="https://example.test/2")
+        repost = replace(original, source="mirror", url="https://mirror.test/3")
+        self.assertEqual(self.search([original, separate_opening, repost]).total, 3)
+
+    def test_repost_links_to_original_despite_different_metadata(self):
+        for original_url, apply_url in (
+            ("https://example.test/job/42", "https://example.test/job/42?utm_source=feed"),
+            ("https://www.workingnomads.com/job/go/42/", "https://workingnomads.com/jobs/python-company-42"),
+            ("https://job-boards.greenhouse.io/acme/jobs/42", "https://boards.greenhouse.io/acme/jobs/42"),
+        ):
+            with self.subTest(original_url=original_url):
+                original = replace(BASE_JOB, url=original_url)
+                repost = replace(BASE_JOB, source="telegram:example", title="Senior Engineer", company="", location="",
+                                 url="https://t.me/example/1", apply_url=apply_url)
+                result = self.search([original, repost])
+                self.assertEqual(result.jobs, [original])
+                self.assertTrue(result.is_listed_in(original, {repost.key}))
+
     def test_failure_does_not_hide_other_sources(self):
         result = SearchService([BrokenSource(), FakeSource([BASE_JOB])]).search(SearchRequest(), NOW)
         self.assertEqual(result.jobs, [BASE_JOB])
