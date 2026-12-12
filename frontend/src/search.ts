@@ -66,6 +66,11 @@ export interface SearchResponse {
   cache_status: 'hit' | 'refreshed' | 'stale' | 'unavailable'
 }
 
+export interface SearchProgress {
+  completed: number
+  total: number
+}
+
 export const sourceLabel = (name: string) => ({
   habr: 'Хабр Карьера',
   hh: 'HeadHunter',

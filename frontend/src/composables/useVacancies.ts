@@ -1,5 +1,36 @@
 import { computed, onMounted, onUnmounted, reactive, shallowRef } from 'vue'
-import { emptyFilters, type Age, type Filters, type SearchResponse } from '../search'
+import { emptyFilters, type Age, type Filters, type SearchProgress, type SearchResponse } from '../search'
+
+const streamType = 'application/x-ndjson'
+type SearchFrame = ({ type: 'progress' } & SearchProgress)
+  | { type: 'result'; payload: SearchResponse }
+  | { type: 'error'; error: string }
+
+async function readSearch(response: Response, onProgress: (progress: SearchProgress) => void) {
+  if (!response.body || !response.headers.get('content-type')?.startsWith(streamType)) {
+    return response.json()
+  }
+
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let remainder = ''
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      const lines = (remainder + value).split('\n')
+      remainder = lines.pop() ?? ''
+      for (const line of lines) {
+        const frame: SearchFrame = JSON.parse(line)
+        if (frame.type === 'result') return frame.payload
+        if (frame.type === 'error') throw new Error(frame.error)
+        onProgress(frame)
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  throw new Error('Поиск прервался. Попробуйте ещё раз.')
+}
 
 export function useVacancies() {
   const keyword = shallowRef('Python')
@@ -9,6 +40,8 @@ export function useVacancies() {
   const page = shallowRef(1)
   const data = shallowRef<SearchResponse | null>(null)
   const loading = shallowRef(false)
+  const refreshing = shallowRef(false)
+  const searchProgress = shallowRef<SearchProgress | null>(null)
   const error = shallowRef('')
   const reportQuery = shallowRef('')
   let appliedQuery = { keyword: 'Python', company: '' }
@@ -34,16 +67,21 @@ export function useVacancies() {
     if (appliedFilters.source) params.set('source_filter', appliedFilters.source)
     if (!quiet) {
       loading.value = true
+      refreshing.value = refresh
+      searchProgress.value = null
       error.value = ''
     }
     try {
       const path = refresh ? '/api/refresh' : '/api/search'
       const response = await fetch(path + '?' + params, {
         method: refresh ? 'POST' : 'GET', signal: current.signal,
+        headers: refresh ? { Accept: streamType } : undefined,
       })
-      const payload = await response.json()
+      const payload = await readSearch(response, (progress) => {
+        if (!current.signal.aborted) searchProgress.value = progress
+      })
       if (current.signal.aborted) return
-      if (response.status === 502 && payload.source_errors) {
+      if ((response.status === 502 || payload.cache_status === 'unavailable') && payload.source_errors) {
         if (quiet) return
         data.value = payload
         reportQuery.value = ''
@@ -62,7 +100,10 @@ export function useVacancies() {
           : reason instanceof Error ? reason.message : 'Поиск недоступен.'
       }
     } finally {
-      if (controller === current) loading.value = false
+      if (controller === current) {
+        loading.value = false
+        refreshing.value = false
+      }
     }
   }
 
@@ -97,7 +138,7 @@ export function useVacancies() {
   onUnmounted(() => controller?.abort())
 
   return {
-    keyword, company, filters, age, data, loading, error, activeFilters, reportQuery,
+    keyword, company, filters, age, data, loading, refreshing, searchProgress, error, activeFilters, reportQuery,
     submit, applyFilters, resetFilters, setAge, setPage, reload: (quiet = false) => load(false, quiet), refresh: () => load(true),
   }
 }

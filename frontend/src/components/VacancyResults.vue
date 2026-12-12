@@ -7,6 +7,7 @@ import ApplicationControl from './ApplicationControl.vue'
 const props = defineProps<{
   data: SearchResponse | null
   busy: boolean
+  refreshing: boolean
   error: string
   report: string
   applications: Map<string, Application[]>
@@ -29,7 +30,7 @@ const pages = computed(() => Math.max(1, Math.ceil((props.data?.total ?? 0) / (p
         class="button download" download="vacancies.md"><span aria-hidden="true">↓</span> Markdown</a>
     </header>
 
-    <div v-if="props.busy" class="loading-line" role="status">Загружаем результаты…</div>
+    <div v-if="props.busy && !props.refreshing" class="loading-line" role="status">Загружаем результаты…</div>
     <div v-if="!props.busy && !props.error && !props.data?.jobs.length" class="empty-state">
       <h3>Совпадений нет</h3>
       <p>Измените запрос или выберите более широкий период.</p>

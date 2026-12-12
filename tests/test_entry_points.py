@@ -84,6 +84,25 @@ class EntryPointTests(TestCase):
             self.assertEqual(second.get("/api/search" + base).json()["cache_status"], "hit")
         self.assertEqual(self.fetches, 2)
 
+    def test_refresh_stream_counts_completed_sources_and_keeps_partial_results(self):
+        def factory(_):
+            return SearchService([FakeSource([DEMO]), BrokenSource()])
+
+        with TestClient(create_app(self.path, service_factory=factory)) as client:
+            query = "?keyword=Python&source=habr"
+            with client.stream("POST", "/api/refresh" + query,
+                               headers={"Accept": "application/x-ndjson"}) as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["x-accel-buffering"], "no")
+                frames = [json.loads(line) for line in response.iter_lines()]
+
+            self.assertEqual([(frame["completed"], frame["total"]) for frame in frames[:-1]], [(0, 2), (1, 2), (2, 2)])
+            result = frames[-1]
+            self.assertEqual(result["type"], "result")
+            self.assertEqual(result["payload"]["total"], 1)
+            self.assertIn(BrokenSource.name, result["payload"]["source_errors"])
+            self.assertEqual(client.get("/api/search" + query).json()["fetched_at"], result["payload"]["fetched_at"])
+
     def test_dashboard_parameters_are_documented(self):
         parameters = self.client.get("/openapi.json").json()["paths"]["/api/search"]["get"]["parameters"]
         self.assertIn("location", [parameter["name"] for parameter in parameters])

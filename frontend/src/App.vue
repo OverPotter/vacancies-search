@@ -5,6 +5,7 @@ import ApplicationJournal from './components/ApplicationJournal.vue'
 import ApplicationMail from './components/ApplicationMail.vue'
 import OverviewStats from './components/OverviewStats.vue'
 import SearchFilters from './components/SearchFilters.vue'
+import SearchProgress from './components/SearchProgress.vue'
 import ThemeToggle from './components/ThemeToggle.vue'
 import VacancyResults from './components/VacancyResults.vue'
 import { useVacancies } from './composables/useVacancies'
@@ -12,7 +13,7 @@ import { useApplications } from './composables/useApplications'
 import { formatDate, sourceLabel, type Vacancy } from './search'
 
 const {
-  keyword, company, filters, age, data, loading, error, activeFilters, reportQuery,
+  keyword, company, filters, age, data, loading, refreshing, searchProgress, error, activeFilters, reportQuery,
   submit, refresh, reload, setAge, setPage, applyFilters, resetFilters,
 } = useVacancies()
 const {
@@ -95,8 +96,12 @@ const snapshot = computed(() => data.value && data.value.cache_status !== 'unava
             <label for="company">Компания</label>
             <input id="company" v-model="company" type="search" maxlength="100" placeholder="Любая компания" />
           </div>
-          <button class="button primary" :disabled="loading" type="submit">Найти вакансии <span aria-hidden="true">→</span></button>
+          <button class="button primary" :disabled="loading" type="submit">
+            {{ refreshing ? 'Ищем вакансии…' : 'Найти вакансии' }} <span v-if="!refreshing" aria-hidden="true">→</span>
+          </button>
         </form>
+
+        <SearchProgress v-if="refreshing" :progress="searchProgress" />
 
         <OverviewStats :counts="data?.counts" :active="age" @select="setAge" />
 
@@ -105,7 +110,7 @@ const snapshot = computed(() => data.value && data.value.cache_status !== 'unava
 
         <div class="results-layout">
           <div class="results-column">
-            <VacancyResults :data="data" :busy="loading" :error="error" :report="reportQuery"
+            <VacancyResults :data="data" :busy="loading" :refreshing="refreshing" :error="error" :report="reportQuery"
               :applications="byVacancy" :applications-unavailable="applicationsLoading || !!applicationsError"
               :record-application="recordApplication"
               @page="setPage" @reset="resetFilters" @compose="draftJob = $event" />

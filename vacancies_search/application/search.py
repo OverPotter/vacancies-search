@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Iterable, Optional, Protocol
+from typing import Callable, Iterable, Optional, Protocol
 
 from vacancies_search.domain.models import BUCKETS, Job, SearchRequest, SearchResult
 from vacancies_search.domain.policies import age_band, matches_request, publication_age, within_age
+
+
+SearchProgress = Callable[[int, int], None]
 
 
 class VacancySource(Protocol):
@@ -52,7 +55,7 @@ class SearchService:
         snapshot = self.collect(request)
         return snapshot.select(request, now or snapshot.fetched_at)
 
-    def collect(self, request: SearchRequest) -> VacancySnapshot:
+    def collect(self, request: SearchRequest, progress: Optional[SearchProgress] = None) -> VacancySnapshot:
         def collect(source: VacancySource):
             fetched = []
             try:
@@ -65,7 +68,15 @@ class SearchService:
         errors = {}
         succeeded = []
         with ThreadPoolExecutor(max_workers=8) as pool:
-            for source, (fetched, error) in zip(self._sources, pool.map(collect, self._sources)):
+            futures = {pool.submit(collect, source): source for source in self._sources}
+            if progress:
+                total = len(futures)
+                progress(0, total)
+                for completed, _ in enumerate(as_completed(futures), start=1):
+                    progress(completed, total)
+
+            for future, source in futures.items():
+                fetched, error = future.result()
                 if error is not None:
                     errors[source.name] = error
                 if fetched or error is None:

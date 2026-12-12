@@ -7,7 +7,7 @@ from threading import Lock
 from typing import Callable, Optional, Protocol
 
 from vacancies_search.domain.models import SearchRequest
-from .search import SearchService, VacancySnapshot, VacancySource
+from .search import SearchProgress, SearchService, VacancySnapshot, VacancySource
 
 
 CACHE_TTL = timedelta(hours=24)
@@ -44,6 +44,7 @@ class CachedSearch:
 
     def load(
         self, sources: list[VacancySource], request: SearchRequest, refresh: bool = False,
+        progress: Optional[SearchProgress] = None,
     ) -> CachedSnapshot:
         keywords = tuple(dict.fromkeys(" ".join(term.split()) for term in request.keywords if term.strip()))
         names = [source.name for source in sources]
@@ -60,7 +61,9 @@ class CachedSearch:
             ):
                 return CachedSnapshot(cached, "hit")
 
-            snapshot = self.service_factory(sources).collect(SearchRequest(keywords=keywords, hh_areas=request.hh_areas))
+            service = self.service_factory(sources)
+            source_request = SearchRequest(keywords=keywords, hh_areas=request.hh_areas)
+            snapshot = service.collect(source_request, progress) if progress else service.collect(source_request)
             snapshot = replace(snapshot, fetched_at=self.clock())
             if snapshot.sources_succeeded:
                 self.cache.save(key, snapshot)

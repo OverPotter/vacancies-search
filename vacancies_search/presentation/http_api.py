@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 from collections import Counter
@@ -12,7 +13,7 @@ from typing import Callable, Sequence
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from vacancies_search.application.cache import CachedSearch, CachedSnapshot
@@ -43,6 +44,7 @@ from vacancies_search.reporting.structured import render_json
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 logger = logging.getLogger(__name__)
+SEARCH_STREAM = "application/x-ndjson"
 SEARCH_PARAMETERS = [
     {"name": name, "in": "query", "schema": schema}
     for name, schema in (
@@ -203,10 +205,13 @@ def create_app(
         options = contacts.resolve([job], max_pages=1)[job.key]
         return {**asdict(options), "provider": options.provider}
 
+    def search_inputs(query: str) -> tuple[SearchRequest, list[VacancySource], int]:
+        request, names, page = _parse_request(query)
+        return request, [*select_sources(names), *configured_feeds], page
+
     def run(http_request: Request, *, dashboard: bool = False, refresh: bool = False, markdown: bool = False):
         try:
-            request, names, page = _parse_request(http_request.url.query)
-            sources = [*select_sources(names), *configured_feeds]
+            request, sources, page = search_inputs(http_request.url.query)
         except ValueError as error:
             return JSONResponse({"error": str(error)}, status_code=400)
 
@@ -246,7 +251,51 @@ def create_app(
 
     @app.post("/api/refresh", openapi_extra={"parameters": DASHBOARD_PARAMETERS})
     def refresh_search(request: Request):
-        return run(request, dashboard=True, refresh=True)
+        if SEARCH_STREAM not in request.headers.get("accept", ""):
+            return run(request, dashboard=True, refresh=True)
+
+        try:
+            query, sources, page = search_inputs(request.url.query)
+        except ValueError as error:
+            return JSONResponse({"error": str(error)}, status_code=400)
+
+        async def frames():
+            loop = asyncio.get_running_loop()
+            events: asyncio.Queue = asyncio.Queue()
+            closed = False
+
+            def publish(event: dict) -> None:
+                if not closed:
+                    loop.call_soon_threadsafe(events.put_nowait, event)
+
+            def progress(completed: int, total: int) -> None:
+                publish({"type": "progress", "completed": completed, "total": total})
+
+            def collect() -> None:
+                try:
+                    cached = search.load(sources, query, refresh=True, progress=progress)
+                    result = _dashboard_payload(cached, query, datetime.now(timezone.utc), page,
+                                                applications.vacancy_keys())
+                    publish({"type": "result", "payload": result})
+                except Exception:
+                    logger.exception("Ошибка обновления вакансий")
+                    publish({"type": "error", "error": "Не удалось обновить вакансии. Попробуйте ещё раз."})
+
+            worker = asyncio.create_task(asyncio.to_thread(collect))
+            try:
+                while True:
+                    event = await events.get()
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+                    if event["type"] != "progress":
+                        break
+            finally:
+                closed = True
+                worker.cancel()
+
+        return StreamingResponse(
+            frames(), media_type=SEARCH_STREAM,
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "Vary": "Accept"},
+        )
 
     if (frontend / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=frontend / "assets"), name="assets")
