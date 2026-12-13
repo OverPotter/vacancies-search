@@ -22,9 +22,11 @@ from pydantic import BaseModel, Field
 
 from vacancies_search.domain.apply import https_url
 from vacancies_search.domain.mail import application_language
-from vacancies_search.domain.models import AGE_WINDOWS, BUCKETS, Job, SearchRequest, SearchResult
+from vacancies_search.domain.models import (
+    AGE_WINDOWS, BUCKETS, ENGAGEMENTS, PAYMENT_TYPES, SEARCH_KINDS, Job, SearchRequest, SearchResult,
+)
 from vacancies_search.domain.policies import geographic_location
-from vacancies_search.infrastructure.catalog import DEFAULT_SOURCES, custom_feeds, select_sources
+from vacancies_search.infrastructure.catalog import DEFAULT_FREELANCE_SOURCES, DEFAULT_SOURCES, custom_feeds, select_sources
 from vacancies_search.infrastructure.job_boards import hh_default_areas
 from vacancies_search.infrastructure.sqlite_applications import SqliteApplications
 from vacancies_search.infrastructure.sqlite_hh_queue import HhQueue
@@ -59,6 +61,9 @@ SEARCH_PARAMETERS = [
         ("english", {"enum": ["any", "required", "not-required", "unknown"]}),
         ("source", {"type": "array", "items": {"type": "string"}}),
         ("source_filter", {"type": "string"}),
+        ("kind", {"enum": list(SEARCH_KINDS)}),
+        ("engagement", {"enum": list(ENGAGEMENTS)}),
+        ("payment", {"enum": list(PAYMENT_TYPES)}),
     )
 ]
 DASHBOARD_PARAMETERS = SEARCH_PARAMETERS + [
@@ -81,6 +86,7 @@ def _parse_request(query: str) -> tuple[SearchRequest, list[str], int]:
     allowed = {
         "keyword", "q", "source", "english", "belarus", "location", "location_status",
         "work_mode", "age", "limit", "telegram", "company", "tag", "page", "source_filter", "area",
+        "kind", "engagement", "payment",
     }
     if unexpected := sorted(values.keys() - allowed):
         raise ValueError(f"неизвестные параметры: {', '.join(unexpected)}")
@@ -95,7 +101,8 @@ def _parse_request(query: str) -> tuple[SearchRequest, list[str], int]:
     page = int(scalar("page", "1"))
     if page < 1:
         raise ValueError("page должен быть положительным числом")
-    names = list(values.get("source", DEFAULT_SOURCES))
+    kind = scalar("kind", "vacancies")
+    names = list(values.get("source", DEFAULT_FREELANCE_SOURCES if kind == "freelance" else DEFAULT_SOURCES))
     names.extend(f"telegram:{channel}" for channel in values.get("telegram", []))
     return SearchRequest(
         keywords=tuple(word.strip() for word in values.get("keyword", values.get("q", [])) if word.strip()),
@@ -110,6 +117,9 @@ def _parse_request(query: str) -> tuple[SearchRequest, list[str], int]:
         location_status=scalar("location_status", "any"),
         source_filter=scalar("source_filter", ""),
         hh_areas=tuple(values.get("area", hh_default_areas() if "hh" in names else ())),
+        kind=kind,
+        engagement=scalar("engagement", "any"),
+        payment=scalar("payment", "any"),
     ), names, page
 
 
@@ -171,6 +181,8 @@ def create_app(
     def batch_search(query: str, *, hh: bool = False) -> SearchResult:
         try:
             request, names, _ = _parse_request(query)
+            if request.kind != "vacancies":
+                raise ValueError("Массовый отклик доступен в разделе вакансий.")
             if not hh and request.age not in AGE_WINDOWS:
                 raise ValueError("Выберите период: 24 часа, 3 дня или 7 дней.")
             sources = [*select_sources(names), *configured_feeds]
@@ -207,7 +219,10 @@ def create_app(
 
     def search_inputs(query: str) -> tuple[SearchRequest, list[VacancySource], int]:
         request, names, page = _parse_request(query)
-        return request, [*select_sources(names), *configured_feeds], page
+        sources = select_sources(names, kind=request.kind)
+        if request.kind == "vacancies":
+            sources.extend(configured_feeds)
+        return request, sources, page
 
     def run(http_request: Request, *, dashboard: bool = False, refresh: bool = False, markdown: bool = False):
         try:
@@ -283,7 +298,9 @@ def _dashboard_payload(
     cached: CachedSnapshot, request: SearchRequest, now: datetime, page: int, applied_keys: set[str],
 ) -> dict:
     snapshot = cached.snapshot
-    available = list(snapshot.matching_jobs(SearchRequest(keywords=request.keywords, hh_areas=request.hh_areas), now))
+    available = list(snapshot.matching_jobs(
+        SearchRequest(keywords=request.keywords, hh_areas=request.hh_areas, kind=request.kind), now,
+    ))
     filtered = snapshot.select(replace(request, age="all", limit=None), now)
     counts = {key: len(rows) for key, rows in filtered.buckets.items()}
     active = {
@@ -315,7 +332,7 @@ def _dashboard_payload(
     return {
         "jobs": page_jobs,
         "total": len(jobs),
-        "applied_total": sum(filtered.is_listed_in(job, applied_keys) for job in jobs),
+        "applied_total": sum(filtered.is_listed_in(job, applied_keys) for job in jobs) if request.kind == "vacancies" else 0,
         "page": page,
         "page_size": limit,
         "counts": counts,

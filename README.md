@@ -12,6 +12,8 @@ make up
 
 Откройте адрес из вывода команды. По умолчанию это [127.0.0.1:32780](http://127.0.0.1:32780/). Введите вакансию или навык, выберите период и нажмите «Найти вакансии». Кнопка Markdown скачивает всю отфильтрованную выдачу.
 
+Во вкладке **«Фриланс»** можно искать проекты и подработки по названию, описанию или тегам. Работают фильтры по периоду, географии, формату, типу объявления и оплате. Карточка показывает заявленные бюджет и срок и ведёт на исходное объявление. Источники фриланса — Freelancehunt, Freelance.ru и публичный Telegram-канал `@itfreelancers`. [Проверка источников](docs/freelance-source-research.md)
+
 - `make url` показывает адрес, `make ps` — состояние, `make logs` — логи.
 - `make down` останавливает контейнеры. История откликов, настройки и кэш остаются в томе `vacancies-data`.
 - `make up VACANCIES_PORT=18765` меняет порт на один запуск. Чтобы сохранить порт, задайте `VACANCIES_PORT` в `.env`.
@@ -74,6 +76,7 @@ python3 vacancies_search.py search --keyword Python --age 7d --output python-vac
 - `--work-mode remote`, `--english not-required`, `--location Poland` и `--location-status known` уточняют выдачу. Повторяемый `--location` допускает любое из указанных мест.
 - Для вакансий в России выдача включает удалённый или неуказанный формат. Объявления с указанным гибридом или офисом пропускаются, даже если среди вариантов есть удалёнка.
 - `--format json`, `--format csv` и `--format table` меняют формат. `--limit` ограничивает число вакансий.
+- `python3 vacancies_search.py search --kind freelance --keyword Python --age 7d` ищет проекты и подработки. Применяйте `--engagement project` для проектов и `--payment hourly` для объявлений с явной почасовой оплатой.
 - `python3 vacancies_search.py sources` показывает источники. Используйте повторяемый `--source`, чтобы выбрать конкретные, например `--source habr --source telegram:job_python --source greenhouse:gitlab`. Для своих источников есть `--telegram https://t.me/CHANNEL` и `--rss URL`.
 - Международный поиск включает Working Nomads, DevITJobs UK и US/Canada, GermanTechJobs, SwissDevJobs и публичные каналы `@remote_python_jobs` и `@dev_jobs_remote`. Доступ и ограничения площадок описаны в [исследовании источников](docs/international-source-research.md).
 - Поиск объединяет публикации об одной вакансии по ссылке на объявление. Для разных ссылок сравнивает название, компанию, географию и формат работы. При выборе источника показывает подходящую публикацию из него. Периоды, число результатов и Markdown учитывают каждую группу один раз.

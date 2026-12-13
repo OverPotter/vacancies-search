@@ -15,10 +15,11 @@ from vacancies_search.application.search import SearchService
 from vacancies_search.domain.apply import application_provider
 from vacancies_search.domain.mail import DEFAULT_BODY, DEFAULT_SUBJECT, is_email_address, render_template
 from vacancies_search.domain.models import (
-    AGE_WINDOWS, BELARUS_OPTIONS, ENGLISH_OPTIONS, LOCATION_STATUS, WORK_MODES, Job, SearchRequest,
+    AGE_WINDOWS, BELARUS_OPTIONS, ENGAGEMENTS, ENGLISH_OPTIONS, LOCATION_STATUS, PAYMENT_TYPES, SEARCH_KINDS, WORK_MODES,
+    Job, SearchRequest,
 )
 from vacancies_search.infrastructure.apply_pages import inspect_page
-from vacancies_search.infrastructure.catalog import ATS_SOURCES, DEFAULT_SOURCES, custom_feeds, select_sources
+from vacancies_search.infrastructure.catalog import ATS_SOURCES, DEFAULT_FREELANCE_SOURCES, DEFAULT_SOURCES, custom_feeds, select_sources
 from vacancies_search.infrastructure.browser_apply import Candidate, run_browser, SUPPORTED
 from vacancies_search.infrastructure.job_boards import hh_default_areas
 from vacancies_search.presentation.hh_browser import SITES, vacancy_site
@@ -31,19 +32,22 @@ DEFAULT_DASHBOARD = f"http://127.0.0.1:{getenv('VACANCIES_PORT', '32780')}"
 
 
 def search_command(args: argparse.Namespace) -> int:
+    defaults = DEFAULT_FREELANCE_SOURCES if args.kind == "freelance" else DEFAULT_SOURCES
     board_names = [
         f"{provider}:{board}"
         for provider in ATS_SOURCES
         for board in getattr(args, f"{provider}_board")
     ]
     names = [
-        name for name in (args.source or DEFAULT_SOURCES)
+        name for name in (args.source or defaults)
         if (name != "rss" or not args.rss)
         and (name not in ATS_SOURCES or not getattr(args, f"{name}_board"))
     ]
     names.extend(board_names)
     names.extend(f"telegram:{channel}" for channel in args.telegram)
-    sources = select_sources(names) if names else []
+    sources = select_sources(names, kind=args.kind) if names else []
+    if args.kind == "freelance" and args.rss:
+        raise ValueError("Для фриланса используйте источники из списка sources.")
     sources.extend(custom_feeds(args.rss))
     request = SearchRequest(
         keywords=tuple(value.strip() for value in args.keyword if value.strip()),
@@ -57,6 +61,9 @@ def search_command(args: argparse.Namespace) -> int:
         company=args.company,
         tags=tuple(args.tag),
         hh_areas=tuple(args.area) or (hh_default_areas() if "hh" in names else ()),
+        kind=args.kind,
+        engagement=args.engagement,
+        payment=args.payment,
     )
     result = SearchService(sources).search(request)
     report = render_markdown(request, result) if args.format == "markdown" else RENDERERS[args.format](result)
@@ -73,6 +80,7 @@ def search_command(args: argparse.Namespace) -> int:
 
 def sources_command(args: argparse.Namespace) -> int:
     print("По умолчанию: " + ", ".join(DEFAULT_SOURCES))
+    print("Фриланс: " + ", ".join(DEFAULT_FREELANCE_SOURCES))
     print("Доски компаний: " + ", ".join(f"{provider}:BOARD" for provider in ATS_SOURCES))
     print("Собственные ленты: --rss URL")
     print("Telegram: --telegram CHANNEL или https://t.me/CHANNEL")
@@ -221,6 +229,9 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     search = subparsers.add_parser("search", help="Найти вакансии и сформировать отчёт")
     search.add_argument("--keyword", action="append", default=[], help="Ключевое слово. Можно повторять")
+    search.add_argument("--kind", choices=SEARCH_KINDS, default="vacancies", help="Каталог вакансий или фриланса")
+    search.add_argument("--engagement", choices=ENGAGEMENTS, default="any")
+    search.add_argument("--payment", choices=PAYMENT_TYPES, default="any")
     search.add_argument("--area", action="append", default=[], help="ID региона HH.ru. Можно повторять")
     search.add_argument("--source", action="append", default=[], help="Источник или ATS:BOARD. Можно повторять")
     for provider in ATS_SOURCES:

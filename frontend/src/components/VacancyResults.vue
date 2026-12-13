@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Application, Channel } from '../applications'
-import { formatDate, modeLabels, sourceLabel, type SearchResponse, type Vacancy } from '../search'
+import { engagementLabels, formatDate, modeLabels, paymentLabels, sourceLabel, type SearchKind, type SearchResponse, type Vacancy } from '../search'
 import ApplicationControl from './ApplicationControl.vue'
 
 const props = defineProps<{
@@ -13,9 +13,11 @@ const props = defineProps<{
   applications: Map<string, Application[]>
   applicationsUnavailable: boolean
   recordApplication: (job: Vacancy, channel: Channel) => Promise<void>
+  kind: SearchKind
 }>()
 const emit = defineEmits<{ page: [value: number]; reset: []; compose: [job: Vacancy] }>()
 const pages = computed(() => Math.max(1, Math.ceil((props.data?.total ?? 0) / (props.data?.page_size ?? 12))))
+const freelance = computed(() => props.kind === 'freelance')
 
 function applicationsFor(job: Vacancy) {
   return [job.key, ...(job.aliases ?? [])]
@@ -27,12 +29,12 @@ function applicationsFor(job: Vacancy) {
   <section id="results" class="results panel" aria-labelledby="results-title" :aria-busy="props.busy">
     <header class="results-header">
       <div>
-        <h2 id="results-title">Вакансии <span v-if="props.data" class="results-total">{{ props.data.total.toLocaleString('ru') }}</span></h2>
-        <p v-if="props.data" role="status">В этой выдаче с откликом · {{ props.data.applied_total }} из {{ props.data.total }}</p>
-        <p v-else>Сначала свежие публикации</p>
+        <h2 id="results-title">{{ freelance ? 'Заказы и подработки' : 'Вакансии' }} <span v-if="props.data" class="results-total">{{ props.data.total.toLocaleString('ru') }}</span></h2>
+        <p v-if="props.data && !freelance" role="status">В этой выдаче с откликом · {{ props.data.applied_total }} из {{ props.data.total }}</p>
+        <p v-else-if="!props.data">Сначала свежие публикации</p>
       </div>
       <a v-if="props.report && props.data?.total && !props.busy" :href="'/api/report.md?' + props.report"
-        class="button download" download="vacancies.md"><span aria-hidden="true">↓</span> Markdown</a>
+        class="button download" :download="freelance ? 'freelance.md' : 'vacancies.md'"><span aria-hidden="true">↓</span> Markdown</a>
     </header>
 
     <div v-if="props.busy && !props.refreshing" class="loading-line" role="status">Загружаем результаты…</div>
@@ -51,13 +53,19 @@ function applicationsFor(job: Vacancy) {
             <span>{{ sourceLabel(job.source) }}</span>
           </div>
           <p v-if="job.summary" class="description">{{ job.summary }}</p>
-          <ul v-if="job.tags.length" class="tags" aria-label="Теги вакансии">
+          <ul v-if="job.tags.length" class="tags" :aria-label="freelance ? 'Теги заказа' : 'Теги вакансии'">
             <li v-for="tag in [...new Set(job.tags)].slice(0, 4)" :key="tag">{{ tag }}</li>
           </ul>
-          <ApplicationControl :job="job" :entries="applicationsFor(job)"
+          <div v-if="freelance" class="freelance-meta">
+            <span v-if="job.engagement !== 'unknown'" class="mode">{{ engagementLabels[job.engagement] }}</span>
+            <span v-if="job.payment !== 'unknown'" class="mode">{{ paymentLabels[job.payment] }}</span>
+            <span v-if="job.duration">Срок · {{ job.duration }}</span>
+          </div>
+          <ApplicationControl v-else :job="job" :entries="applicationsFor(job)"
             :unavailable="props.applicationsUnavailable" :save="props.recordApplication" @compose="emit('compose', $event)" />
         </div>
         <div class="vacancy-details">
+          <strong v-if="freelance" class="project-budget">{{ job.budget || 'Бюджет не указан' }}</strong>
           <span v-for="mode in job.work_modes.length ? job.work_modes : [job.work_mode]" :key="mode"
             class="mode" :class="'mode-' + mode">{{ modeLabels[mode] }}</span>
           <span class="vacancy-place">{{ job.geography || 'Без географии' }}</span>

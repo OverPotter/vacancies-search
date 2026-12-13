@@ -95,6 +95,10 @@ h1, h2, h3, p { margin: 0; }
 }
 .topbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .topbar h1 { font-size: 18px; line-height: 24px; font-weight: 520; }
+.search-modes { display: flex; padding: 3px; gap: 3px; background: var(--subtle); border-radius: 9px; }
+.search-modes .button { background: transparent; border-color: transparent; font-size: 13px; }
+.search-modes .button[aria-pressed=true] { color: var(--accent); background: var(--tint); font-weight: 550; }
+.search-modes .button[aria-pressed=true]:focus-visible { outline-offset: 1px; }
 .content { max-width: 1512px; margin: auto; padding: 16px clamp(16px, 2.2vw, 32px) 48px; }
 .panel { background: var(--paper); border: 1px solid var(--panel-line); border-radius: var(--radius); }
 .search-panel {
@@ -193,6 +197,8 @@ h2 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .vacancy-details { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; text-align: right; font-size: 12px; color: var(--muted); }
 .vacancy-details time, .vacancy-place { width: 100%; overflow-wrap: anywhere; }
 .vacancy-details time { font-variant-numeric: tabular-nums; }
+.freelance-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; font-size: 12px; color: var(--muted); }
+.project-budget { width: 100%; color: var(--accent-strong); overflow-wrap: anywhere; }
 .mode { padding: 2px 8px; border-radius: 999px; background: var(--subtle); color: var(--secondary-text); font-weight: 500; line-height: 16px; }
 .pagination { border-top: 1px solid var(--line); padding: 12px 18px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 

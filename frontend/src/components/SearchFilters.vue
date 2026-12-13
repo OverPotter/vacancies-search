@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { shallowRef } from 'vue'
-import { sourceLabel, type Filters, type SearchResponse } from '../search'
+import { engagementLabels, paymentLabels, sourceLabel, type Filters, type SearchResponse } from '../search'
 
-const props = defineProps<{ facets?: SearchResponse['facets']; busy: boolean; count: number }>()
+const props = defineProps<{ facets?: SearchResponse['facets']; busy: boolean; count: number; freelance: boolean }>()
 const filters = defineModel<Filters>({ required: true })
 const emit = defineEmits<{ apply: []; reset: [] }>()
 const place = shallowRef('')
@@ -28,7 +28,7 @@ function reset() {
 </script>
 
 <template>
-  <form id="vacancy-filters" class="filter-panel panel" aria-label="Фильтры вакансий" @submit.prevent="apply">
+  <form id="vacancy-filters" class="filter-panel panel" :aria-label="props.freelance ? 'Фильтры заказов' : 'Фильтры вакансий'" @submit.prevent="apply">
     <div class="filter-heading">
       <h2>Фильтры <span v-if="props.count" class="filter-count">{{ props.count }}</span></h2>
       <button class="text-button" type="button" :disabled="props.busy" @click="reset">Сбросить</button>
@@ -63,6 +63,23 @@ function reset() {
         </label>
       </div>
     </fieldset>
+
+    <template v-if="props.freelance">
+      <label for="engagement">Тип объявления</label>
+      <span class="select-control">
+        <select id="engagement" v-model="filters.engagement" @change="emit('apply')">
+          <option value="any">Все типы</option>
+          <option v-for="(label, value) in engagementLabels" :key="value" :value="value">{{ label }}</option>
+        </select>
+      </span>
+      <label for="payment">Оплата</label>
+      <span class="select-control">
+        <select id="payment" v-model="filters.payment" @change="emit('apply')">
+          <option value="any">Любая оплата</option>
+          <option v-for="(label, value) in paymentLabels" :key="value" :value="value">{{ label }}</option>
+        </select>
+      </span>
+    </template>
 
     <label for="english">Английский</label>
     <span class="select-control">

@@ -1,9 +1,9 @@
 import { computed, onMounted, onUnmounted, reactive, shallowRef } from 'vue'
-import { emptyFilters, type Age, type Filters, type SearchProgress, type SearchResponse } from '../search'
+import { emptyFilters, type Age, type Filters, type SearchKind, type SearchProgress, type SearchResponse } from '../search'
 
 import { progressStream, readProgress } from '../progress'
 
-export function useVacancies() {
+export function useVacancies(kind: SearchKind = 'vacancies') {
   const keyword = shallowRef('Python')
   const company = shallowRef('')
   const filters = reactive(emptyFilters())
@@ -21,7 +21,7 @@ export function useVacancies() {
 
   const activeFilters = computed(() => Number(filters.mode !== 'any')
     + Number(filters.english !== 'any') + filters.locations.length
-    + Number(!!filters.tag) + Number(!!filters.source))
+    + Number(!!filters.tag) + Number(!!filters.source) + Number(filters.engagement !== 'any') + Number(filters.payment !== 'any'))
 
   async function load(refresh = false, quiet = false) {
     if (quiet && loading.value) return
@@ -29,6 +29,11 @@ export function useVacancies() {
     const current = new AbortController()
     controller = current
     const params = new URLSearchParams({ age: age.value, page: String(page.value) })
+    if (kind === 'freelance') {
+      params.set('kind', kind)
+      if (appliedFilters.engagement !== 'any') params.set('engagement', appliedFilters.engagement)
+      if (appliedFilters.payment !== 'any') params.set('payment', appliedFilters.payment)
+    }
     for (const word of appliedQuery.keyword.split(/\s+/).filter(Boolean)) params.append('keyword', word)
     if (appliedQuery.company) params.set('company', appliedQuery.company)
     for (const place of appliedFilters.locations) params.append('location', place)

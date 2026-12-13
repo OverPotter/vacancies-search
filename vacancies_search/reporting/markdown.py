@@ -22,6 +22,8 @@ PERIODS = {
     "all": tuple(BUCKET_TITLES),
 }
 FORMATS = {"remote": "удалённо", "hybrid": "гибрид", "office": "офис", "unknown": "формат не указан"}
+ENGAGEMENT_LABELS = {"project": "проект", "part-time": "частичная занятость", "unknown": "тип не указан"}
+PAYMENT_LABELS = {"fixed": "за проект", "hourly": "почасовая", "unknown": "тип оплаты не указан"}
 
 
 def _md(value: str) -> str:
@@ -64,6 +66,14 @@ def _job_block(job: Job, request: SearchRequest, now: datetime) -> list[str]:
         details.append(f"обновлено {_date(job.updated_at)}")
     details.append(_md(geographic_location(job)) or "география не указана")
     details.append(" / ".join(FORMATS.get(mode, FORMATS["unknown"]) for mode in (job.work_modes or (job.work_mode,))))
+    if request.kind == "freelance":
+        details.append(ENGAGEMENT_LABELS[job.engagement])
+        if job.budget:
+            details.append(f"бюджет {_md(job.budget)}")
+        if job.payment != "unknown":
+            details.append(PAYMENT_LABELS[job.payment])
+        if job.duration:
+            details.append(f"срок {_md(job.duration)}")
     if request.english != "any":
         details.append({
             "required": "английский требуется",
@@ -89,9 +99,13 @@ def render_markdown(request: SearchRequest, result: SearchResult, now: datetime 
         location_filters.append({"known": "только с географией", "unknown": "география не указана"}[request.location_status])
     location_filter = ", ".join(location_filters) or "любая"
     filters = [request.company, ", ".join(request.tags), request.source_filter]
+    if request.engagement != "any":
+        filters.append(ENGAGEMENT_LABELS[request.engagement])
+    if request.payment != "any":
+        filters.append(PAYMENT_LABELS[request.payment])
     filters_line = " · ".join(_md(value) for value in filters if value)
     lines = [
-        "# Отчёт по вакансиям", "",
+        "# Отчёт по фрилансу" if request.kind == "freelance" else "# Отчёт по вакансиям", "",
         f"Сформирован {_date(now or result.fetched_at)}",
         f"Поиск: {_md(keywords)} · локация: {_md(location_filter)} · период: {request.age} · найдено: {result.total} · показано: {len(result.jobs)}",
         f"Ответили: {_md(', '.join(result.sources_succeeded)) or 'ни один источник'}",

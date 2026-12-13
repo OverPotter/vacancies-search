@@ -7,13 +7,14 @@ from urllib.parse import urlsplit
 from vacancies_search.application.search import VacancySource
 from .ats import AshbySource, GreenhouseSource, LeverSource
 from .feeds import RssSource
+from .freelance import FreelancehuntSource, FreelanceRuSource
 from .international import DevITJobsSource, WorkingNomadsSource
 from .python_org import PythonOrgSource
 from .job_boards import (
     ArbeitnowSource, HhSource, HimalayasSource, JobicySource,
     RemoteOkSource, RemotiveSource, TrudVsemSource,
 )
-from .telegram import TelegramSource
+from .telegram import FreelanceTelegramSource, TelegramSource
 
 
 PUBLIC_SOURCES = {
@@ -39,15 +40,30 @@ DEFAULT_TELEGRAM = (
     "remote_python_jobs", "dev_jobs_remote",
 )
 DEFAULT_SOURCES = (*PUBLIC_SOURCES, *(f"telegram:{channel}" for channel in DEFAULT_TELEGRAM))
+FREELANCE_SOURCES = {
+    "freelancehunt": FreelancehuntSource(),
+    "freelance_ru": FreelanceRuSource(),
+    "telegram:itfreelancers": FreelanceTelegramSource("itfreelancers"),
+}
+DEFAULT_FREELANCE_SOURCES = tuple(FREELANCE_SOURCES)
 
 
-def select_sources(names: Sequence[str]) -> list[VacancySource]:
+def select_sources(names: Sequence[str], *, kind: str = "vacancies") -> list[VacancySource]:
+    if kind == "freelance":
+        sources = []
+        for name in dict.fromkeys(names or DEFAULT_FREELANCE_SOURCES):
+            if name not in FREELANCE_SOURCES:
+                raise ValueError(f"{name!r} не входит в каталог фриланса")
+            sources.append(FREELANCE_SOURCES[name])
+        return sources
     sources = []
     for name in dict.fromkeys(names or DEFAULT_SOURCES):
         if name in PUBLIC_SOURCES:
             sources.append(PUBLIC_SOURCES[name])
             continue
         provider, _, board = name.partition(":")
+        if name in FREELANCE_SOURCES:
+            raise ValueError(f"для {name!r} выберите режим freelance")
         if provider == "telegram" and board:
             sources.append(TelegramSource(board))
             continue

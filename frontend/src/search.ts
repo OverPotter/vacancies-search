@@ -1,6 +1,9 @@
 export type Age = 'all' | '24h' | '3d' | '7d'
 export type WorkMode = 'remote' | 'hybrid' | 'office' | 'unknown'
 export type ApplicationLanguage = 'ru' | 'en'
+export type SearchKind = 'vacancies' | 'freelance'
+export type Engagement = 'project' | 'part-time' | 'unknown'
+export type Payment = 'fixed' | 'hourly' | 'unknown'
 
 export interface Filters {
   locations: string[]
@@ -8,10 +11,12 @@ export interface Filters {
   english: 'any' | 'required' | 'not-required' | 'unknown'
   tag: string
   source: string
+  engagement: Engagement | 'any'
+  payment: Payment | 'any'
 }
 
 export const emptyFilters = (): Filters => ({
-  locations: [], mode: 'any', english: 'any', tag: '', source: '',
+  locations: [], mode: 'any', english: 'any', tag: '', source: '', engagement: 'any', payment: 'any',
 })
 
 export interface Vacancy {
@@ -33,6 +38,10 @@ export interface Vacancy {
   publication_day_only: boolean
   summary: string
   tags: string[]
+  engagement: Engagement
+  payment: Payment
+  budget: string
+  duration: string
 }
 
 export interface ApplyOptions {
@@ -90,10 +99,18 @@ export const sourceLabel = (name: string) => ({
   devitjobs_na: 'DevITJobs US & Canada',
   germantechjobs: 'GermanTechJobs',
   swissdevjobs: 'SwissDevJobs',
+  freelancehunt: 'Freelancehunt',
+  freelance_ru: 'Freelance.ru',
 }[name] ?? name.replace(/^telegram:/, '@'))
 
 export const modeLabels: Record<WorkMode, string> = {
   remote: 'Удалённо', hybrid: 'Гибрид', office: 'Офис', unknown: 'Формат не указан',
+}
+export const engagementLabels: Record<Engagement, string> = {
+  project: 'Проект', 'part-time': 'Частичная занятость', unknown: 'Тип объявления не указан',
+}
+export const paymentLabels: Record<Payment, string> = {
+  fixed: 'За проект', hourly: 'Почасовая оплата', unknown: 'Тип оплаты не указан',
 }
 
 export function formatDate(value: string, withTime = false, timeZone?: string) {

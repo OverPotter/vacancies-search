@@ -49,6 +49,8 @@ class CachedSearch:
         keywords = tuple(dict.fromkeys(" ".join(term.split()) for term in request.keywords if term.strip()))
         names = [source.name for source in sources]
         scope = [5, [term.casefold() for term in keywords], names, self.scope]
+        if request.kind != "vacancies":
+            scope.append(request.kind)
         if "hh" in names:
             scope.append([2, sorted(set(request.hh_areas))])
         key = json.dumps(scope)
@@ -62,7 +64,7 @@ class CachedSearch:
                 return CachedSnapshot(cached, "hit")
 
             service = self.service_factory(sources)
-            source_request = SearchRequest(keywords=keywords, hh_areas=request.hh_areas)
+            source_request = SearchRequest(keywords=keywords, hh_areas=request.hh_areas, kind=request.kind)
             snapshot = service.collect(source_request, progress) if progress else service.collect(source_request)
             snapshot = replace(snapshot, fetched_at=self.clock())
             if snapshot.sources_succeeded:

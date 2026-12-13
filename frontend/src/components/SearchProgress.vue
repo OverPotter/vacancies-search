@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 import type { SearchProgress } from '../search'
 
-const props = defineProps<{ progress: SearchProgress | null }>()
+const props = defineProps<{ progress: SearchProgress | null; freelance?: boolean }>()
 const started = performance.now()
 const seconds = shallowRef(0)
 let timer: number | undefined
@@ -12,7 +12,7 @@ const elapsed = computed(() => {
   return minutes ? `${minutes} мин ${seconds.value % 60} сек` : `${seconds.value} сек`
 })
 const title = computed(() => props.progress && props.progress.completed === props.progress.total
-  ? 'Собираем результаты…' : 'Ищем вакансии…')
+  ? 'Собираем результаты…' : props.freelance ? 'Ищем заказы…' : 'Ищем вакансии…')
 
 onMounted(() => {
   timer = window.setInterval(() => { seconds.value = Math.floor((performance.now() - started) / 1000) }, 1000)
@@ -27,7 +27,7 @@ onUnmounted(() => window.clearInterval(timer))
       <span>Прошло {{ elapsed }}</span>
     </div>
     <progress v-if="props.progress?.total" :value="props.progress.completed" :max="props.progress.total"
-      aria-label="Обработанные источники вакансий" />
+      aria-label="Обработанные источники поиска" />
     <progress v-else aria-label="Подготовка поиска" />
     <p v-if="props.progress?.total">Источники · {{ props.progress.completed }} из {{ props.progress.total }}</p>
     <p v-else>Запрашиваем источники</p>

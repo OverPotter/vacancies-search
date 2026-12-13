@@ -128,6 +128,10 @@ def matches_keywords(job: Job, keywords: tuple[str, ...]) -> bool:
 def matches_request(job: Job, request: SearchRequest) -> bool:
     if request.source_filter and job.source != request.source_filter:
         return False
+    if request.engagement != "any" and job.engagement != request.engagement:
+        return False
+    if request.payment != "any" and job.payment != request.payment:
+        return False
     modes = job.work_modes or (job.work_mode,)
     if "hybrid" in modes or "office" in modes:
         russian_hh_search = job.source == "hh" and set(request.hh_areas) == {"113"}

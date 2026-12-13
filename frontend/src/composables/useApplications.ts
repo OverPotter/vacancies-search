@@ -2,7 +2,7 @@ import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 import type { Application, Channel } from '../applications'
 import type { Vacancy } from '../search'
 
-export function useApplications() {
+export function useApplications(enabled = true) {
   const items = shallowRef<Application[]>([])
   const loading = shallowRef(true)
   const error = shallowRef('')
@@ -53,6 +53,7 @@ export function useApplications() {
 
   const refreshOnFocus = () => { if (!loading.value) void load(true) }
   onMounted(() => {
+    if (!enabled) return
     void load()
     window.addEventListener('focus', refreshOnFocus)
   })

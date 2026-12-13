@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from vacancies_search.domain.apply import https_url
 from vacancies_search.domain.models import AGE_WINDOWS, Job, SearchRequest
 from vacancies_search.domain.policies import detect_work_mode, detect_work_modes
-from vacancies_search.domain.telegram import telegram_contact_url
+from vacancies_search.domain.telegram import published_telegram_url, telegram_contact_url
 from .http import open_url
 from .normalization import clean_text, mailto_address, parse_datetime
 
@@ -34,6 +34,20 @@ COMPANY_LINE = re.compile(r"^(?:(?:компания|company name)\s*:\s*|🏢\s*
 TAG_LINE = re.compile(r"^(?:\d+\s+)?#")
 TITLE_PREFIX = re.compile(r"^(?:📑\s*)?(?:вакансия\s*[:—-]?|требуется)\s+", re.IGNORECASE)
 APPLY_LINK = re.compile(r"(?:откликнуться\s+(?:тут|здесь|по ссылке)|job description & apply|apply for position)", re.IGNORECASE)
+PART_TIME = re.compile(r"\b(?:part[ -]time|подработк\w*|(?:частичн\w*|неполн\w*)\s+занятость|"
+                       r"неповн\w*\s+зайнятість|\d+\s*(?:h(?:ours?|rs?)?|час\w*|год\w*)\s*(?:per week|/week|в неделю|на тиждень))\b", re.I)
+HOURLY = re.compile(r"\b(?:hourly rate|hourly pay|почасов\w*|погодинн\w*|per hour)\b", re.I)
+FIXED = re.compile(r"\b(?:fixed[ -](?:price|budget)|фиксированн\w*\s+(?:оплат\w*|бюджет\w*)|за проект)\b", re.I)
+PROJECT = re.compile(r"\b(?:paid projects?|project (?:overview|details)|разов\w*\s+(?:заказ|работ|задач|проект)\w*|"
+                     r"проектн\w*\s+(?:работ\w*|занятость)|одноразов\w*\s+(?:проєкт|завдан)\w*)\b", re.I)
+OFFERS_SERVICES = re.compile(r"(?im)^(?:\W*#(?:резюме|ищуработу)\b|\W*(?:предлагаю свои услуги|шукаю роботу|"
+                            r"ищу (?:работу|заказы|подработку)|available for work)\b)")
+FULL_TIME = re.compile(r"\b(?:full[ -]time|полн\w*\s+занятость|повн\w*\s+зайнятість)\b", re.I)
+CONTACT = re.compile(r"\b(?:contact|send (?:me )?(?:a )?dm|контакт\w*|отклик\w*|\w*відгук\w*|"
+                     r"личн\w* сообщения|особисті повідомлення)\b", re.I)
+BUDGET_LINE = re.compile(r"(?im)^\W*(?:бюджет|оплата|payment|budget|hourly rate)\s*[:—-]\s*(.+)")
+DURATION_LINE = re.compile(r"(?im)^[^\w\n]*(?:срок(?: выполнения)?|термін виконання|estimated completion time|"
+                           r"delivery time|project duration)\s*[:—-]\s*(.+)")
 
 
 @dataclass
@@ -213,4 +227,43 @@ class TelegramSource:
             summary=headline,
             apply_url=next(iter(post.apply_links)) if len(post.apply_links) == 1 else "",
             tags=tuple(dict.fromkeys(re.findall(r"(?<!\w)#([\w+]+)", text))),
+        )
+
+
+class FreelanceTelegramSource(TelegramSource):
+    def _job(self, post: _Post, number: str) -> Optional[Job]:
+        lines = [text for raw in "".join(post.parts).splitlines()
+                 if (text := clean_text(raw).strip(" ‼️🆕🚀📌"))]
+        text = "\n".join(lines)
+        if not lines or NON_VACANCY.search(text) or OFFERS_SERVICES.search(text):
+            return None
+        part_time = bool(PART_TIME.search(text))
+        hourly = bool(HOURLY.search(text))
+        project = bool(PROJECT.search(text))
+        fixed = bool(FIXED.search(text))
+        contact = published_telegram_url(text)
+        if (FULL_TIME.search(text) and not part_time) or not (part_time or hourly or project or fixed):
+            return None
+        if not (contact or post.apply_links or CONTACT.search(text)):
+            return None
+        title = next((line for line in lines if not TAG_LINE.match(line)), "")
+        budget = BUDGET_LINE.search(text)
+        duration = DURATION_LINE.search(text)
+        location = next((match[1] for line in lines if (match := LOCATION_LINE.match(line))), "")
+        company = next((match[1] for line in lines if (match := COMPANY_LINE.match(line))), "")
+        return Job(
+            source=self.name,
+            title=title[:180],
+            company=company,
+            url=f"https://t.me/{self.channel}/{number}",
+            description=text,
+            location=location,
+            work_mode=detect_work_mode(f"{title} {location} {text}"),
+            published_at=post.published_at,
+            apply_url=next(iter(post.apply_links)) if len(post.apply_links) == 1 else contact,
+            tags=tuple(dict.fromkeys(re.findall(r"(?<!\w)#([\w+]+)", text))),
+            engagement="part-time" if part_time else "project" if project or fixed else "unknown",
+            payment="hourly" if hourly else "fixed" if fixed else "unknown",
+            budget=budget[1][:120] if budget and any(char.isdigit() for char in budget[1]) else "",
+            duration=duration[1][:100] if duration else "",
         )

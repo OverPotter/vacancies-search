@@ -12,6 +12,9 @@ ENGLISH_OPTIONS = ("any", "required", "not-required", "unknown")
 BELARUS_OPTIONS = ("any", "yes", "no", "unknown")
 LOCATION_STATUS = ("any", "known", "unknown")
 WORK_MODES = ("any", "remote", "hybrid", "office", "unknown")
+SEARCH_KINDS = ("vacancies", "freelance")
+ENGAGEMENTS = ("any", "project", "part-time", "unknown")
+PAYMENT_TYPES = ("any", "fixed", "hourly", "unknown")
 
 
 def canonical_job_url(value: str) -> str:
@@ -50,6 +53,10 @@ class Job:
     application_email: str = ""
     apply_url: str = ""
     country_code: str = ""
+    engagement: str = "unknown"
+    payment: str = "unknown"
+    budget: str = ""
+    duration: str = ""
 
     @property
     def key(self) -> str:
@@ -70,6 +77,9 @@ class SearchRequest:
     tags: tuple[str, ...] = ()
     source_filter: str = ""
     hh_areas: tuple[str, ...] = ()
+    kind: str = "vacancies"
+    engagement: str = "any"
+    payment: str = "any"
 
     def __post_init__(self):
         if any(not area.isascii() or not area.isdecimal() or int(area) < 1 for area in self.hh_areas):
@@ -82,6 +92,9 @@ class SearchRequest:
             "work_mode": WORK_MODES,
             "age": (*AGE_WINDOWS, "all"),
             "location_status": LOCATION_STATUS,
+            "kind": SEARCH_KINDS,
+            "engagement": ENGAGEMENTS,
+            "payment": PAYMENT_TYPES,
         }
         for field, choices in options.items():
             if getattr(self, field) not in choices:

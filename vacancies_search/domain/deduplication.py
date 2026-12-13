@@ -25,6 +25,10 @@ def _listing_link(job: Job) -> tuple[str, str, str] | None:
             match = re.fullmatch(r"(?:/job/go/|/jobs/[^/]+-)([0-9]+)", url.path)
             if match:
                 return "workingnomads", "", match[1]
+        if url.hostname == "freelancehunt.com":
+            match = re.fullmatch(r"/project/[^/]+/([0-9]+)\.html", url.path)
+            if match:
+                return "freelancehunt", "", match[1]
         provider = application_provider(link)
         if provider:
             path = url.path
@@ -32,6 +36,10 @@ def _listing_link(job: Job) -> tuple[str, str, str] | None:
                 path = path.removesuffix("/application" if provider == "ashby" else "/apply")
             region = "eu" if ".eu." in url.hostname else ""
             return provider, region, path
+    if job.source.startswith("telegram:") and (job.engagement != "unknown" or job.payment != "unknown"):
+        description = _normalized(job.description)
+        if len(description) >= 120:
+            return "freelance-telegram", _normalized(job.title), description
     return None
 
 
@@ -41,7 +49,7 @@ def _listing_details(job: Job) -> tuple | None:
     location = tuple(sorted({_normalized(place) for place in geographic_location(job).split(", ")} - {""}))
     modes = tuple(sorted(set(job.work_modes or (job.work_mode,)) - {"unknown"}))
     if title and company not in {"", "confidential", "anonymous", "не указана"} and (location or modes == ("remote",)):
-        return title, company, location, modes
+        return title, company, location, modes, job.engagement, job.payment, _normalized(job.budget), _normalized(job.duration)
     return None
 
 
@@ -59,7 +67,7 @@ def vacancy_groups(jobs: Iterable[Job]) -> list[list[Job]]:
     by_link = defaultdict(list)
     for key, rows in by_url.items():
         identity = hosted_identities[key]
-        if identity == key:
+        if identity == key or (isinstance(identity, tuple) and identity[0] == "freelance-telegram"):
             targets = {target for job in rows if (target := canonical_job_url(job.apply_url)) in by_url and target != key}
             if len(targets) == 1:
                 identity = hosted_identities[targets.pop()]
