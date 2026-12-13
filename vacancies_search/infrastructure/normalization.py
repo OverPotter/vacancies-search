@@ -7,6 +7,17 @@ from urllib.parse import unquote
 
 
 _MAIL_LINK = re.compile(r"""<a\b[^>]*\bhref\s*=\s*(["'])(mailto:[^"']+)\1[^>]*>(.*?)</a\s*>""", re.I | re.S)
+HTML_VOID_ELEMENTS = {
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+}
+
+
+def format_budget(currency: str, amount: object) -> str:
+    if not re.fullmatch(r"[A-Z]{3}", currency) or type(amount) not in {int, float} or not 0 < amount < 10**12:
+        return ""
+    number = f"{amount:,.2f}".rstrip("0").rstrip(".").replace(",", "\u202f")
+    return f"{number} {currency}"
 
 
 def mailto_address(href: str) -> str:

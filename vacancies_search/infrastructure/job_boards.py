@@ -98,27 +98,31 @@ class JobicySource:
     name = "jobicy"
 
     def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        for row in self._rows(request):
+            yield self._job(row)
+
+    @staticmethod
+    def _rows(request: SearchRequest) -> list[dict]:
         params = {"count": "100"}
         if request.keywords:
             params["tag"] = request.keywords[0]
         payload = request_json("https://jobicy.com/api/jobs?" + urlencode(params))
-        rows = payload["jobs"]
-        for row in rows:
-            description = _text(row.get("jobDescription"), keep_mailto=True)
-            location = _text(row.get("jobGeo"))
-            yield Job(
-                source=self.name,
-                title=_text(row.get("jobTitle")),
-                company=_text(row.get("companyName")),
-                url=row.get("url") or "",
-                description=description,
-                location=location,
-                work_mode="remote",
-                employment=_text(row.get("jobType")),
-                published_at=parse_datetime(row.get("pubDate")),
-                tags=tuple(row.get("jobIndustry") or ()),
-                summary=_text(row.get("jobExcerpt")),
-            )
+        return payload["jobs"]
+
+    def _job(self, row: dict) -> Job:
+        return Job(
+            source=self.name,
+            title=_text(row.get("jobTitle")),
+            company=_text(row.get("companyName")),
+            url=row.get("url") or "",
+            description=_text(row.get("jobDescription"), keep_mailto=True),
+            location=_text(row.get("jobGeo")),
+            work_mode="remote",
+            employment=_text(row.get("jobType")),
+            published_at=parse_datetime(row.get("pubDate")),
+            tags=tuple(row.get("jobIndustry") or ()),
+            summary=_text(row.get("jobExcerpt")),
+        )
 
 
 class HimalayasSource:

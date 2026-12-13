@@ -57,6 +57,11 @@ class RssSource:
                         location = listed_place[1] if listed_place else place.strip(" ()")
             mode = detect_work_mode(f"{title} {location}", self.remote)
             tags = tuple(re.findall(r"#([\w+./-]+)", description)) if self.name == "habr" else ()
+            employment = ""
+            if self.name == "wwr":
+                employment = clean_text(fields.get("type"))
+                skills = clean_text(fields.get("skills")).replace(", and ", ", ")
+                tags = tuple(skill for skill in skills.split(", ") if skill)
             yield Job(
                 source=self.name,
                 title=title,
@@ -65,6 +70,7 @@ class RssSource:
                 description=description,
                 location=location,
                 work_mode=detect_work_mode(description) if mode == "unknown" else mode,
+                employment=employment,
                 published_at=parse_datetime(fields.get("pubdate") or fields.get("published") or fields.get("date")),
                 updated_at=parse_datetime(fields.get("updated")),
                 tags=tuple(tag.rstrip(".") for tag in tags),

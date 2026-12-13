@@ -13,11 +13,81 @@ from vacancies_search.application.search import SearchService
 from vacancies_search.domain.models import Job, SearchRequest
 from vacancies_search.infrastructure.catalog import DEFAULT_FREELANCE_SOURCES, select_sources
 from vacancies_search.infrastructure.freelance import FreelancehuntSource, FreelanceRuSource
+from vacancies_search.infrastructure.guru import GuruSource
+from vacancies_search.infrastructure.international_freelance import JobicyFreelanceSource, WeWorkRemotelyFreelanceSource
 from vacancies_search.infrastructure.telegram import FreelanceTelegramSource
 from vacancies_search.presentation.http_api import create_app
 
 
 class FreelanceTests(TestCase):
+    def test_guru_merges_skill_and_category_lists_and_skips_expired_projects(self):
+        def card(id_, closes):
+            return f"""<div class="record jobRecord" data-gid="{id_}">
+              <input /><div class="jobRecord__meta">Posted <strong>on Dec 12, 2026</strong></div>
+              <h2 class="jobRecord__title"><a href="/jobs/build-api/{id_}&amp;SearchUrl=search.aspx?">Build an API</a></h2>
+              <div class="jobRecord__budget">Hourly | <strong>$55 - $70</strong> | 10 hrs/wk | 1-3 months</div>
+              <div class="record__header__action--full"><p>Send before <strong>{closes}</strong></p></div>
+              <p class="jobRecord__desc">Remote integration<br />with webhooks</p>
+              <a class="skillsList__skill">Python</a>
+            </div>"""
+
+        pages = [
+            card(101, "Jan 01, 2099") + card(102, "Jan 01, 2000"),
+            '<link rel="next" href="/d/jobs/c/programming-development/pg/2/" />' + card(101, "Jan 01, 2099"),
+            card(103, "Jan 01, 2099"),
+        ]
+        with patch("vacancies_search.infrastructure.guru.open_url", side_effect=[BytesIO(p.encode()) for p in pages]) as get:
+            orders = list(GuruSource().fetch(SearchRequest(kind="freelance", keywords=("Python",))))
+        self.assertEqual([job.url for job in orders], [
+            "https://www.guru.com/jobs/build-api/101", "https://www.guru.com/jobs/build-api/103",
+        ])
+        self.assertEqual(get.call_args.args[0], "https://www.guru.com/d/jobs/c/programming-development/pg/2/")
+        first = orders[0]
+        self.assertEqual(first.published_at, datetime(2026, 12, 12, tzinfo=timezone.utc))
+        self.assertTrue(first.publication_day_only)
+        self.assertEqual((first.payment, first.budget, first.duration), ("hourly", "$55 - $70", "1-3 months"))
+        self.assertEqual((first.work_mode, first.tags, first.description), ("remote", ("Python",), "Remote integration with webhooks"))
+
+    def test_jobicy_freelance_uses_explicit_types_and_hourly_pay(self):
+        row = {
+            "jobTitle": "Python Engineer", "jobDescription": "<p>Use FastAPI</p>",
+            "url": "https://jobicy.com/jobs/42-python-engineer", "jobGeo": "Europe",
+            "pubDate": "2026-12-13T10:00:00Z",
+        }
+        payload = {"jobs": [
+            {**row, "jobType": ["Contract"], "salaryPeriod": "hourly", "salaryCurrency": "USD",
+             "salaryMin": 50, "salaryMax": 65},
+            {**row, "jobType": ["Part-Time"], "jobGeo": "Anywhere", "salaryPeriod": "yearly", "salaryMin": 20000},
+            {**row, "jobType": ["Full-Time", "Contract"]},
+            {**row, "jobType": ["Internship"]},
+            {**row, "jobType": ["Contract"], "url": "https://example.test/jobs/43"},
+        ]}
+        with patch("vacancies_search.infrastructure.job_boards.request_json", return_value=payload) as get:
+            contract, part_time = JobicyFreelanceSource().fetch(SearchRequest(kind="freelance", keywords=("Python",)))
+        self.assertEqual(parse_qs(urlsplit(get.call_args.args[0]).query)["tag"], ["Python"])
+        self.assertEqual((contract.source, contract.engagement, contract.payment), ("jobicy_freelance", "project", "hourly"))
+        self.assertEqual((contract.budget, contract.location, contract.description), ("50 USD – 65 USD", "Europe", "Use FastAPI"))
+        self.assertEqual(contract.published_at, datetime(2026, 12, 13, 10, tzinfo=timezone.utc))
+        self.assertEqual((part_time.engagement, part_time.payment, part_time.location, part_time.budget),
+                         ("part-time", "unknown", "", ""))
+
+    def test_wwr_freelance_reads_only_contracts_from_typed_rss(self):
+        feed = BytesIO(b"""<rss><channel>
+          <item><title>Studio: Implement the backend</title><type>Contract</type>
+          <link>https://weworkremotely.com/remote-jobs/studio-backend</link>
+          <region>Anywhere in the World</region><skills>Python, FastAPI, and REST APIs</skills>
+          <pubDate>Sat, 12 Dec 2026 10:00:00 +0000</pubDate></item>
+          <item><title>Studio: Python Staff Engineer</title><type>Full-Time</type>
+          <link>https://weworkremotely.com/remote-jobs/studio-python</link></item>
+          <item><title>Studio: Python</title><link>https://weworkremotely.com/remote-jobs/python</link></item>
+        </channel></rss>""")
+        request = SearchRequest(kind="freelance", keywords=("Python",), work_mode="remote", location_terms=("worldwide",), age="3d")
+        with patch("vacancies_search.infrastructure.feeds.open_url", return_value=feed):
+            result = SearchService([WeWorkRemotelyFreelanceSource()]).search(request, datetime(2026, 12, 13, tzinfo=timezone.utc))
+        job, = result.jobs
+        self.assertEqual((job.source, job.title, job.company), ("wwr_freelance", "Implement the backend", "Studio"))
+        self.assertEqual((job.tags, job.engagement, job.budget), (("Python", "FastAPI", "REST APIs"), "project", ""))
+
     def test_freelancehunt_reads_budget_and_skips_closed_and_expired_orders(self):
         project = {
             "attributes": {

@@ -101,6 +101,9 @@ export const sourceLabel = (name: string) => ({
   swissdevjobs: 'SwissDevJobs',
   freelancehunt: 'Freelancehunt',
   freelance_ru: 'Freelance.ru',
+  guru: 'Guru',
+  jobicy_freelance: 'Jobicy',
+  wwr_freelance: 'We Work Remotely',
 }[name] ?? name.replace(/^telegram:/, '@'))
 
 export const modeLabels: Record<WorkMode, string> = {

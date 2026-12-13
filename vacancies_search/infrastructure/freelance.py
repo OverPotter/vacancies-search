@@ -10,14 +10,7 @@ from vacancies_search.domain.apply import https_url
 from vacancies_search.domain.models import Job, SearchRequest
 from vacancies_search.domain.policies import detect_work_mode
 from .http import open_url, request_json
-from .normalization import clean_text, parse_datetime
-
-
-def _budget(currency: str, amount: object) -> str:
-    if not re.fullmatch(r"[A-Z]{3}", currency) or type(amount) not in {int, float} or not 0 < amount < 10**12:
-        return ""
-    number = f"{amount:,.2f}".rstrip("0").rstrip(".").replace(",", "\u202f")
-    return f"{number} {currency}"
+from .normalization import HTML_VOID_ELEMENTS, clean_text, format_budget, parse_datetime
 
 
 def _tags(rows: list[dict]) -> tuple[str, ...]:
@@ -59,7 +52,7 @@ class FreelancehuntSource:
                     published_at=parse_datetime(attrs.get("published_at")),
                     tags=_tags([*(attrs.get("skills") or []), *(attrs.get("tags") or [])]),
                     engagement="project",
-                    budget=_budget(budget.get("currency") or "", budget.get("amount")),
+                    budget=format_budget(budget.get("currency") or "", budget.get("amount")),
                 )
             if not (payload.get("links") or {}).get("next"):
                 break
@@ -69,7 +62,6 @@ _RU_FIELDS = {
     "task-card__title-link": "title", "task-card__desc": "description", "task-chip": "tag",
     "task-card__budget": "budget", "task-card__meta-rows": "duration",
 }
-_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
 
 class _TaskCards(HTMLParser):
@@ -89,7 +81,7 @@ class _TaskCards(HTMLParser):
             target = urlsplit(href)
             if target.path == "/task" and parse_qs(target.query).get("page") == [self._next_page]:
                 self.has_next = True
-        if tag in _VOID:
+        if tag in HTML_VOID_ELEMENTS:
             if tag == "br" and self._field:
                 self.handle_data(" ")
             return
@@ -111,7 +103,7 @@ class _TaskCards(HTMLParser):
             self._card["date"] = values["title"]
 
     def handle_endtag(self, tag):
-        if tag in _VOID:
+        if tag in HTML_VOID_ELEMENTS:
             return
         if self._card is not None:
             if self._field and self._field[1] == self._depth:

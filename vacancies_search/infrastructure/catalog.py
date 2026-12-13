@@ -8,7 +8,9 @@ from vacancies_search.application.search import VacancySource
 from .ats import AshbySource, GreenhouseSource, LeverSource
 from .feeds import RssSource
 from .freelance import FreelancehuntSource, FreelanceRuSource
+from .guru import GuruSource
 from .international import DevITJobsSource, WorkingNomadsSource
+from .international_freelance import JobicyFreelanceSource, WeWorkRemotelyFreelanceSource
 from .python_org import PythonOrgSource
 from .job_boards import (
     ArbeitnowSource, HhSource, HimalayasSource, JobicySource,
@@ -44,6 +46,9 @@ FREELANCE_SOURCES = {
     "freelancehunt": FreelancehuntSource(),
     "freelance_ru": FreelanceRuSource(),
     "telegram:itfreelancers": FreelanceTelegramSource("itfreelancers"),
+    "guru": GuruSource(),
+    "jobicy_freelance": JobicyFreelanceSource(),
+    "wwr_freelance": WeWorkRemotelyFreelanceSource(),
 }
 DEFAULT_FREELANCE_SOURCES = tuple(FREELANCE_SOURCES)
 
