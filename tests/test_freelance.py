@@ -190,5 +190,41 @@ class FreelanceTests(TestCase):
                 self.assertEqual(client.get(root + "&kind=freelance&source=hh").status_code, 400)
                 self.assertEqual(client.get(root + "&source=freelancehunt").status_code, 400)
 
+    def test_application_marks_survive_search_and_use_the_listing_source_kind(self):
+        project = Job("guru", "Python integration", "Customer", "https://www.guru.com/jobs/python-integration/42")
+        vacancy = Job("hh", "Python developer", "Company", "https://hh.ru/vacancy/42")
+
+        class Fixture:
+            name = "fixture"
+
+            def fetch(self, request):
+                return [project] if request.kind == "freelance" else [vacancy]
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "cache.sqlite3"
+            factory = lambda _: SearchService([Fixture()])
+            with TestClient(create_app(path, service_factory=factory)) as client:
+                root = "/api/search?keyword=Python&kind=freelance"
+                self.assertEqual(client.get(root).raise_for_status().json()["applied_total"], 0)
+                journal = "/api/applications"
+                order = {"url": project.url, "title": project.title, "source": project.source}
+                self.assertEqual(client.put(journal, json={**order, "channel": "hh"}).status_code, 422)
+                entry = client.put(journal, json={**order, "channel": "site"}).raise_for_status().json()
+                duplicate = client.put(journal, json={
+                    **order, "url": project.url + "?utm_source=feed", "channel": "site",
+                }).raise_for_status().json()
+                self.assertEqual(entry, duplicate)
+                other = client.put(journal, json={
+                    "url": vacancy.url, "title": vacancy.title, "source": vacancy.source, "channel": "hh",
+                }).raise_for_status().json()
+                self.assertEqual((entry["kind"], other["kind"]), ("freelance", "vacancies"))
+                cached = client.get(root).raise_for_status().json()
+                self.assertEqual((cached["cache_status"], cached["applied_total"]), ("hit", 1))
+            with TestClient(create_app(path, service_factory=factory)) as client:
+                self.assertEqual(client.get(journal).raise_for_status().json(), [other, entry])
+                self.assertEqual(client.delete(f"{journal}/{entry['id']}").status_code, 204)
+                self.assertEqual(client.get(root).raise_for_status().json()["applied_total"], 0)
+                self.assertEqual(client.get(journal).raise_for_status().json(), [other])
+
     def test_catalog_lists_all_freelance_sources(self):
         self.assertEqual([source.name for source in select_sources([], kind="freelance")], list(DEFAULT_FREELANCE_SOURCES))

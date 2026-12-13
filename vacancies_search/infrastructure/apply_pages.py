@@ -29,6 +29,9 @@ _PUBLIC_PATHS = {
     "himalayas.app": r"/companies/[^/]+/jobs/[^/]+/?",
     "jobicy.com": r"/jobs/[^/]+/?",
     "remotive.com": r"/remote(?:-jobs|/jobs)/[^/]+/[^/]+/?",
+    "freelancehunt.com": r"/project/[^/]+/[0-9]+\.html",
+    "freelance.ru": r"/task/view/[0-9]+/?",
+    "www.guru.com": r"/jobs/[^/]+/[0-9]+/?",
 }
 _APPLY_LABEL = re.compile(
     r"^(?:apply(?:\s+(?:now|here|for\s+this\s+(?:job|position)|on\s+company\s+site))?"

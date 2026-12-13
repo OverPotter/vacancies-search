@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
-import { formatDate, inspectVacancy, type Age, type ApplicationLanguage, type SearchProgress, type Vacancy } from '../search'
+import { computed, nextTick, onActivated, onDeactivated, shallowRef, watch } from 'vue'
+import { formatDate, inspectVacancy, type Age, type ApplicationLanguage, type SearchKind, type SearchProgress, type Vacancy } from '../search'
 import { progressStream, readProgress } from '../progress'
 import { telegramContact } from '../telegram'
 import HeadHunterBatch from './HeadHunterBatch.vue'
@@ -51,7 +51,8 @@ const labels: Record<Status, string> = {
   failed: 'Ошибка', uncertain: 'Отправка не подтверждена', cancelled: 'Отменено',
 }
 
-const props = defineProps<{ query: string; searchBusy: boolean; snapshotAt?: string }>()
+const props = defineProps<{ query: string; searchBusy: boolean; kind: SearchKind; snapshotAt?: string }>()
+const freelance = computed(() => props.kind === 'freelance')
 const job = defineModel<Vacancy | null>('job', { required: true })
 const emit = defineEmits<{ sent: [] }>()
 const panel = shallowRef<HTMLElement | null>(null)
@@ -102,7 +103,7 @@ const batchEstimate = shallowRef<number | null>(null)
 const batchProgressLabel = computed(() => {
   const progress = batchProgress.value
   if (!progress?.total) return 'Готовим список получателей…'
-  return progress.completed < progress.total ? 'Проверяем страницы вакансий' : 'Собираем список получателей…'
+  return progress.completed < progress.total ? 'Проверяем страницы объявлений' : 'Собираем список получателей…'
 })
 const batchTiming = computed(() => {
   const elapsed = `Прошло ${formatDuration(batchElapsed.value)}`
@@ -119,7 +120,7 @@ const queue = computed(() => {
 })
 const operationLabels: Record<Action, string> = {
   template: 'Сохраняем шаблон…', enqueue: 'Ставим отклик в очередь…', upload: 'Загружаем PDF…',
-  prepare: 'Проверяем страницы вакансий…', confirm: 'Добавляем отклики в очередь…', cancel: 'Отменяем отправку…',
+  prepare: 'Проверяем страницы объявлений…', confirm: 'Добавляем отклики в очередь…', cancel: 'Отменяем отправку…',
 }
 const operationLabel = computed(() => action.value ? operationLabels[action.value] : 'Выполняем операцию…')
 const batchQuery = computed(() => {
@@ -185,7 +186,7 @@ function feedback(reason: unknown, fallback: string) {
 }
 
 async function refreshChannel(path: DeliveryChannel, box: typeof mailbox) {
-  const response = await fetch('/api/' + path, { cache: 'no-store' })
+  const response = await fetch(`/api/${path}?kind=${props.kind}`, { cache: 'no-store' })
   if (!response.ok) throw new Error()
   const result: Mailbox = await response.json()
   const sent = new Set(box.value?.items.filter(item => item.status === 'sent').map(item => item.id))
@@ -278,7 +279,8 @@ async function startEditor() {
 watch(job, (value) => { if (value) void startEditor() })
 watch([batchQuery, () => props.snapshotAt], () => { preview.value = null })
 watch([batchOpen, batchQuery, () => props.snapshotAt, () => props.searchBusy], () => { batchRequest?.abort() })
-onMounted(async () => {
+onActivated(async () => {
+  if (!job.value && !editingTemplate.value) templates.value = {}
   poll = window.setInterval(() => {
     if (outbox.value.some(item => item.status === 'queued' || item.status === 'sending') ||
         (inTelegram.value && (batchOpen.value || job.value))) {
@@ -291,7 +293,7 @@ onMounted(async () => {
     loadingMailbox.value = false
   }
 })
-onUnmounted(() => {
+onDeactivated(() => {
   if (poll !== undefined) window.clearInterval(poll)
   batchRequest?.abort()
 })
@@ -501,7 +503,7 @@ async function cancel(id: string, target: DeliveryChannel) {
       </div>
       <div class="mail-actions">
         <button class="button" type="button" :disabled="working" @click="job = null; startEditor()">Редактировать шаблон</button>
-        <button class="button" type="button" :aria-expanded="hhBatchOpen" :disabled="working"
+        <button v-if="!freelance" class="button" type="button" :aria-expanded="hhBatchOpen" :disabled="working"
           :aria-controls="hhBatchOpen ? 'hh-batch' : undefined"
           @click="toggleHhBatch">Откликнуться на все вакансии HH</button>
         <button class="button" type="button" :aria-expanded="batchOpen && batchMode === 'mail'" :disabled="working"
@@ -510,7 +512,7 @@ async function cancel(id: string, target: DeliveryChannel) {
           @click="toggleBatch('telegram')">Откликнуться всем в Telegram</button>
       </div>
     </header>
-    <HeadHunterBatch :open="hhBatchOpen" :query="props.query" :search-busy="props.searchBusy" :snapshot-at="props.snapshotAt"
+    <HeadHunterBatch v-if="!freelance" :open="hhBatchOpen" :query="props.query" :search-busy="props.searchBusy" :snapshot-at="props.snapshotAt"
       @sent="emit('sent')" />
     <TelegramConnection :delivery-ready="telegramBox?.ready" @connected="refreshMailbox" />
     <div v-if="mailboxError" class="journal-message">
@@ -535,7 +537,7 @@ async function cancel(id: string, target: DeliveryChannel) {
     </div>
     <form v-if="job || editingTemplate" class="mail-form" @submit.prevent="job ? enqueue() : saveTemplate()">
       <h3>{{ job ? job.title : 'Шаблон сопроводительного письма' }}</h3>
-      <p v-if="editingTemplate">Подстановки в шаблоне <code v-text="'{vacancy}'" /> — вакансия, <code v-text="'{company}'" /> — компания.</p>
+      <p v-if="editingTemplate"><code v-text="'{vacancy}'" /> — название объявления, <code v-text="'{company}'" /> — компания.</p>
       <label>Канал отправки
         <span class="select-control">
           <select :value="channel" :disabled="working"
@@ -555,7 +557,7 @@ async function cancel(id: string, target: DeliveryChannel) {
       </label>
       <label v-if="job">
         Получатель
-        <small v-if="checkingContact" role="status">Проверяем страницу вакансии…</small>
+        <small v-if="checkingContact" role="status">Проверяем страницу объявления…</small>
         <small v-else-if="!recipient">{{ contactHint || 'Открытый контакт для отклика не найден. Его можно указать вручную.' }}</small>
         <input ref="recipientField" v-model="recipient" :type="inTelegram ? 'text' : 'email'"
           :placeholder="inTelegram ? '@recruiter' : 'hr@example.org'" required maxlength="254" />
@@ -588,7 +590,7 @@ async function cancel(id: string, target: DeliveryChannel) {
     </form>
     <form v-if="batchOpen" class="mail-form mail-batch" @submit.prevent="prepareBatch">
       <h3>{{ batchMode === 'telegram' ? 'Отклики в Telegram' : 'Рассылка по SMTP' }}</h3>
-      <p>Действуют фильтры последнего поиска. В список попадут вакансии со всех страниц за выбранный период.</p>
+      <p>Действуют фильтры последнего поиска. В список попадут объявления со всех страниц за выбранный период.</p>
       <label>
         Период публикации
         <span class="select-control">
@@ -599,9 +601,9 @@ async function cancel(id: string, target: DeliveryChannel) {
           </select>
         </span>
       </label>
-      <p v-if="searchBusy" role="status">Ждём завершения поиска вакансий.</p>
+      <p v-if="searchBusy" role="status">Ждём завершения поиска.</p>
       <p v-else-if="!hasResume">Загрузите PDF, чтобы подготовить рассылку.</p>
-      <p v-else-if="!query && !searchBusy">Выполните поиск вакансий, чтобы подготовить рассылку.</p>
+      <p v-else-if="!query">Выполните поиск, чтобы подготовить рассылку.</p>
       <p v-else-if="batchMode === 'mail' && !connected">Подключите SMTP, чтобы подготовить рассылку.</p>
       <div class="mail-actions">
         <button class="button" type="submit"
@@ -620,7 +622,7 @@ async function cancel(id: string, target: DeliveryChannel) {
         <p v-if="preview.skipped.caption_too_long">Подпись к PDF длиннее 1024 символов · {{ preview.skipped.caption_too_long }}</p>
         <p v-if="preview.skipped.missing_resume_ru">Без резюме RU · {{ preview.skipped.missing_resume_ru }}</p>
         <p v-if="preview.skipped.missing_resume_en">Без резюме EN · {{ preview.skipped.missing_resume_en }}</p>
-        <p v-if="preview.scan.checked">Дополнительно найдено на сайтах вакансий · {{ preview.scan.found }} из {{ preview.scan.checked }} проверенных</p>
+        <p v-if="preview.scan.checked">Найдено на страницах объявлений · {{ preview.scan.found }} из {{ preview.scan.checked }} проверенных</p>
         <p v-if="preview.scan.unavailable">Страниц недоступно · {{ preview.scan.unavailable }}</p>
         <p v-if="preview.failed_sources.length" role="status">Недоступных источников · {{ preview.failed_sources.length }}</p>
         <div v-if="preview.telegram_forms?.length" class="journal-message">
@@ -633,7 +635,7 @@ async function cancel(id: string, target: DeliveryChannel) {
           </ul>
         </div>
         <details v-if="preview.items.length" class="application-list batch-recipients" open>
-          <summary>Вакансии для отклика</summary>
+          <summary>{{ freelance ? 'Заказы для отклика' : 'Вакансии для отклика' }}</summary>
           <ul class="mail-batch-list">
             <li v-for="item in preview.items" :key="item.url">
               <details class="mail-preview">
@@ -642,7 +644,7 @@ async function cancel(id: string, target: DeliveryChannel) {
                 <p>Приложение · {{ item.resume_filename }}</p>
                 <p>{{ item.body }}</p>
                 <div class="mail-actions">
-                  <a :href="item.url" target="_blank" rel="noopener noreferrer">Открыть вакансию ↗</a>
+                  <a :href="item.url" target="_blank" rel="noopener noreferrer">Открыть объявление ↗</a>
                   <a v-if="item.channel === 'telegram'" :href="'https://t.me/' + item.recipient.slice(1)"
                     target="_blank" rel="noopener noreferrer">Открыть чат ↗</a>
                   <button v-if="item.channel === 'telegram'" class="text-button" type="button" @click="copyText(item.body)">Скопировать текст</button>
@@ -669,7 +671,7 @@ async function cancel(id: string, target: DeliveryChannel) {
           <p v-if="item.error" class="application-error">{{ item.error }}</p>
           <div v-if="item.url || item.status === 'queued'" class="mail-actions">
             <a v-if="item.url" :href="item.url" target="_blank" rel="noopener noreferrer"
-              :aria-label="'Открыть вакансию «' + item.title + '»'">Открыть вакансию ↗</a>
+              :aria-label="'Открыть объявление «' + item.title + '»'">Открыть объявление ↗</a>
             <button v-if="item.status === 'queued'" type="button" class="text-button" :disabled="working"
               @click="cancel(item.id, item.channel)">Отменить отправку</button>
           </div>

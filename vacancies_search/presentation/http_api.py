@@ -181,11 +181,13 @@ def create_app(
     def batch_search(query: str, *, hh: bool = False) -> SearchResult:
         try:
             request, names, _ = _parse_request(query)
-            if request.kind != "vacancies":
-                raise ValueError("Массовый отклик доступен в разделе вакансий.")
+            if hh and request.kind != "vacancies":
+                raise ValueError("Отклик через HH доступен в разделе вакансий.")
             if not hh and request.age not in AGE_WINDOWS:
                 raise ValueError("Выберите период: 24 часа, 3 дня или 7 дней.")
-            sources = [*select_sources(names), *configured_feeds]
+            sources = select_sources(names, kind=request.kind)
+            if request.kind == "vacancies":
+                sources.extend(configured_feeds)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         snapshot = search.load(sources, request).snapshot
@@ -332,7 +334,7 @@ def _dashboard_payload(
     return {
         "jobs": page_jobs,
         "total": len(jobs),
-        "applied_total": sum(filtered.is_listed_in(job, applied_keys) for job in jobs) if request.kind == "vacancies" else 0,
+        "applied_total": sum(filtered.is_listed_in(job, applied_keys) for job in jobs),
         "page": page,
         "page_size": limit,
         "counts": counts,

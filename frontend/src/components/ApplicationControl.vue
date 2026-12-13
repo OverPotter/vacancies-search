@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowRef } from 'vue'
 import { channelLabels, type Application, type Channel } from '../applications'
-import { inspectVacancy, type ApplyOptions, type Vacancy } from '../search'
+import { inspectVacancy, type ApplyOptions, type SearchKind, type Vacancy } from '../search'
 
 const props = defineProps<{
   job: Vacancy
+  kind: SearchKind
   entries?: Application[]
   unavailable: boolean
   save: (job: Vacancy, channel: Channel) => Promise<void>
@@ -23,8 +24,9 @@ const options = shallowRef<ApplyOptions | null>(null)
 const site = computed(() => options.value?.site_url || props.job.apply_url)
 const telegram = computed(() => props.job.telegram_url || options.value?.telegram_url)
 const provider = computed(() => options.value?.provider || props.job.apply_provider)
+const headHunter = computed(() => props.kind === 'vacancies' && props.job.source === 'hh')
 const hhCommand = computed(() => {
-  if (props.job.source !== 'hh') return ''
+  if (!headHunter.value) return ''
   const vacancy = props.job.url.match(/^https:\/\/(?:www\.)?(hh\.ru|rabota\.by)\/vacancy\/[0-9]+\/?(?:[?#]|$)/)
   const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
   return vacancy && {
@@ -37,7 +39,7 @@ const compose = () => emit('compose', {
   telegram_url: telegram.value || '',
 })
 const choices = computed(() => (Object.keys(channelLabels) as Channel[])
-  .filter(channel => channel !== 'hh' || props.job.source === 'hh')
+  .filter(channel => channel !== 'hh' || headHunter.value)
   .filter(channel => !props.entries?.some(item => item.channel === channel)))
 
 async function open() {
@@ -80,7 +82,7 @@ async function toggleOptions() {
   try {
     options.value = await inspectVacancy(props.job)
   } catch {
-    optionsError.value = 'Не удалось проверить страницу вакансии.'
+    optionsError.value = 'Не удалось проверить страницу объявления.'
   } finally {
     inspecting.value = false
   }
@@ -111,7 +113,7 @@ async function toggleOptions() {
         <code>{{ hhCommand.send }}</code>
       </details>
       <p v-if="options?.email">{{ options.email }}</p>
-      <p v-else-if="inspecting" role="status">Проверяем страницу вакансии…</p>
+      <p v-else-if="inspecting" role="status">Проверяем страницу объявления…</p>
       <p v-else-if="options?.status === 'unavailable'">Страница источника недоступна для проверки.</p>
       <p v-else-if="options && !options.email">Открытый адрес для отклика не найден.</p>
       <p v-if="optionsError" class="application-error" role="alert">{{ optionsError }}</p>

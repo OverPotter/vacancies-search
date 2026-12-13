@@ -5,6 +5,7 @@ from typing import Sequence
 from urllib.parse import urlsplit
 
 from vacancies_search.application.search import VacancySource
+from vacancies_search.domain.models import SearchKind
 from .ats import AshbySource, GreenhouseSource, LeverSource
 from .feeds import RssSource
 from .freelance import FreelancehuntSource, FreelanceRuSource
@@ -51,6 +52,10 @@ FREELANCE_SOURCES = {
     "wwr_freelance": WeWorkRemotelyFreelanceSource(),
 }
 DEFAULT_FREELANCE_SOURCES = tuple(FREELANCE_SOURCES)
+
+
+def source_search_kind(name: str) -> SearchKind:
+    return "freelance" if name in FREELANCE_SOURCES else "vacancies"
 
 
 def select_sources(names: Sequence[str], *, kind: str = "vacancies") -> list[VacancySource]:

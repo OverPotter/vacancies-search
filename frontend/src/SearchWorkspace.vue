@@ -21,18 +21,16 @@ const {
   submit, refresh, reload, setAge, setPage, applyFilters, resetFilters,
 } = useVacancies(props.kind)
 const {
-  items: applications, byVacancy, loading: applicationsLoading, error: applicationsError,
+  journal: applications, byVacancy, loading: applicationsLoading, error: applicationsError,
   load: loadApplications, record, remove,
-} = useApplications(!freelance)
+} = useApplications(props.kind)
 const draftJob = shallowRef<Vacancy | null>(null)
 const filtersOpen = shallowRef(window.location.hash === '#filters')
 const navigation = [
   { id: 'main', label: freelance ? 'Поиск заказов' : 'Поиск вакансий', icon: '⌕' },
   { id: 'results', label: 'Результаты', icon: '▤' },
-  ...(!freelance ? [
-    { id: 'applications', label: 'Отклики', icon: '✓' },
-    { id: 'mail', label: 'Отправка', icon: '✉' },
-  ] : []),
+  { id: 'applications', label: 'Отклики', icon: '✓' },
+  { id: 'mail', label: 'Отправка', icon: '✉' },
   { id: 'filters', label: 'Фильтры', icon: '≡' },
   { id: 'sources', label: 'Источники', icon: '◈' },
 ]
@@ -44,6 +42,7 @@ function updateSection() {
 }
 
 onActivated(updateSection)
+onActivated(() => { if (data.value) void reload(true) })
 onMounted(() => window.addEventListener('hashchange', updateSection))
 onUnmounted(() => window.removeEventListener('hashchange', updateSection))
 
@@ -159,9 +158,9 @@ const snapshot = computed(() => data.value && data.value.cache_status !== 'unava
               :applications="byVacancy" :applications-unavailable="applicationsLoading || !!applicationsError"
               :record-application="recordApplication"
               @page="setPage" @reset="resetFilters" @compose="draftJob = $event" />
-            <ApplicationJournal v-if="!freelance" :items="applications" :groups="byVacancy" :loading="applicationsLoading"
+            <ApplicationJournal :items="applications" :kind="props.kind" :loading="applicationsLoading"
               :error="applicationsError" :remove="removeApplication" @retry="loadApplications" />
-            <ApplicationMail v-if="!freelance" v-model:job="draftJob" :query="reportQuery" :search-busy="loading"
+            <ApplicationMail v-model:job="draftJob" :kind="props.kind" :query="reportQuery" :search-busy="loading"
               :snapshot-at="snapshot?.fetched_at"
               @sent="mailSent" />
           </div>

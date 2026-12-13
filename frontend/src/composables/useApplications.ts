@@ -1,22 +1,17 @@
-import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
-import type { Application, Channel } from '../applications'
-import type { Vacancy } from '../search'
+import { computed, onActivated, onDeactivated, shallowRef } from 'vue'
+import { groupApplications, type Application, type Channel } from '../applications'
+import type { SearchKind, Vacancy } from '../search'
 
-export function useApplications(enabled = true) {
+export function useApplications(kind: SearchKind) {
   const items = shallowRef<Application[]>([])
   const loading = shallowRef(true)
   const error = shallowRef('')
-  const byVacancy = computed(() => {
-    const groups = new Map<string, Application[]>()
-    for (const item of items.value) {
-      const group = groups.get(item.vacancy_key)
-      if (group) group.push(item)
-      else groups.set(item.vacancy_key, [item])
-    }
-    return groups
-  })
+  const byVacancy = computed(() => groupApplications(items.value))
+  const journal = computed(() => items.value.filter(item => item.kind === kind))
+  let changes = 0
 
   async function load(quiet = false) {
+    const requestedAt = changes
     if (!quiet) {
       loading.value = true
       error.value = ''
@@ -24,7 +19,8 @@ export function useApplications(enabled = true) {
     try {
       const response = await fetch('/api/applications')
       if (!response.ok) throw new Error()
-      items.value = await response.json()
+      const entries: Application[] = await response.json()
+      if (requestedAt === changes) items.value = entries
       error.value = ''
     } catch {
       if (!quiet) error.value = 'Не удалось загрузить журнал откликов.'
@@ -42,22 +38,23 @@ export function useApplications(enabled = true) {
     })
     if (!response.ok) throw new Error('Не удалось сохранить отклик.')
     const item: Application = await response.json()
+    changes++
     items.value = [...items.value.filter(entry => entry.id !== item.id), item].sort((a, b) => b.id - a.id)
   }
 
   async function remove(id: number) {
     const response = await fetch('/api/applications/' + id, { method: 'DELETE' })
     if (!response.ok) throw new Error('Не удалось удалить запись.')
+    changes++
     items.value = items.value.filter(item => item.id !== id)
   }
 
   const refreshOnFocus = () => { if (!loading.value) void load(true) }
-  onMounted(() => {
-    if (!enabled) return
-    void load()
+  onActivated(() => {
+    void load(!loading.value && !error.value)
     window.addEventListener('focus', refreshOnFocus)
   })
-  onUnmounted(() => window.removeEventListener('focus', refreshOnFocus))
+  onDeactivated(() => window.removeEventListener('focus', refreshOnFocus))
 
-  return { items, byVacancy, loading, error, load, record, remove }
+  return { journal, byVacancy, loading, error, load, record, remove }
 }

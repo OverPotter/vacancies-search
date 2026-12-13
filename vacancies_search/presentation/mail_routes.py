@@ -7,10 +7,11 @@ from pydantic import BaseModel, Field
 
 from vacancies_search.application.search import SearchProgress
 from vacancies_search.domain.mail import ApplicationLanguage, MailDraft, application_language, is_email_address, render_template
-from vacancies_search.domain.models import Job, SearchResult
+from vacancies_search.domain.models import Job, SearchKind, SearchResult
 from vacancies_search.domain.telegram import (
     TELEGRAM_BOT_APPLICATION, telegram_manual_contact, telegram_username, valid_telegram_caption,
 )
+from vacancies_search.infrastructure.catalog import source_search_kind
 from vacancies_search.infrastructure.sqlite_apply import PublicApplications
 from vacancies_search.infrastructure.sqlite_mail import MissingResumeError, SqliteMail
 from vacancies_search.presentation.progress import PROGRESS_STREAM, stream_progress
@@ -64,11 +65,12 @@ def mail_routes(
             raise HTTPException(503, detail or "Сначала настройте SMTP.")
 
     @router.get("")
-    def mailbox(response: Response):
+    def mailbox(response: Response, kind: Optional[SearchKind] = None):
         response.headers["Cache-Control"] = "no-store"
         ready, detail = channel_status()
         resumes = store.resumes()
-        return {"sender": sender, "config_error": detail, "ready": ready, "items": store.list(),
+        items = [item for item in store.list() if kind is None or source_search_kind(item["source"]) == kind]
+        return {"sender": sender, "config_error": detail, "ready": ready, "items": items,
                 "resume": resumes.get("ru"), "resumes": resumes}
 
     @router.put("/resume")

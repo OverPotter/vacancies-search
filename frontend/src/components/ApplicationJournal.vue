@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import { channelLabels, type Application, type Channel } from '../applications'
-import { formatDate, sourceLabel } from '../search'
+import { channelLabels, groupApplications, type Application, type Channel } from '../applications'
+import { formatDate, sourceLabel, type SearchKind } from '../search'
 
 const props = defineProps<{
   items: Application[]
-  groups: Map<string, Application[]>
+  kind: SearchKind
   loading: boolean
   error: string
   remove: (id: number) => Promise<void>
@@ -13,10 +13,14 @@ const props = defineProps<{
 const emit = defineEmits<{ retry: [] }>()
 const removing = shallowRef<number | null>(null)
 const removalError = shallowRef('')
-const counts = computed(() => (Object.keys(channelLabels) as Channel[]).map(channel => ({
-  label: channelLabels[channel],
-  count: props.items.filter(item => item.channel === channel).length,
-})))
+const freelance = computed(() => props.kind === 'freelance')
+const groups = computed(() => groupApplications(props.items))
+const counts = computed(() => (Object.keys(channelLabels) as Channel[])
+  .filter(channel => !freelance.value || channel !== 'hh')
+  .map(channel => ({
+    label: channelLabels[channel],
+    count: props.items.filter(item => item.channel === channel).length,
+  })))
 
 async function remove(item: Application) {
   removing.value = item.id
@@ -36,7 +40,7 @@ async function remove(item: Application) {
     <header class="results-header">
       <div>
         <h2 id="journal-title">Журнал откликов</h2>
-        <p v-if="!props.loading && !props.error" role="status">Вакансий с откликом · {{ props.groups.size }}</p>
+        <p v-if="!props.loading && !props.error" role="status">{{ freelance ? 'Заказов с откликом' : 'Вакансий с откликом' }} · {{ groups.size }}</p>
       </div>
     </header>
     <p v-if="props.loading" class="loading-line" role="status">Загружаем журнал…</p>
@@ -51,12 +55,12 @@ async function remove(item: Application) {
           <dd>{{ entry.count }}</dd>
         </div>
       </dl>
-      <p v-if="!props.groups.size" class="journal-message">После отклика нажмите «Записать отклик» под вакансией и выберите канал.</p>
+      <p v-if="!groups.size" class="journal-message">После отклика нажмите «Записать отклик» в карточке и выберите канал.</p>
       <p v-if="removalError" class="journal-message application-error" role="alert">{{ removalError }}</p>
-      <details v-if="props.groups.size" class="application-list">
-        <summary>Вакансии с откликом</summary>
+      <details v-if="groups.size" class="application-list">
+        <summary>{{ freelance ? 'Заказы с откликом' : 'Вакансии с откликом' }}</summary>
         <ul class="journal-list">
-          <li v-for="[key, entries] in props.groups" :key="key" class="journal-vacancy">
+          <li v-for="[key, entries] in groups" :key="key" class="journal-vacancy">
             <h3><a :href="entries[0].url" target="_blank" rel="noopener noreferrer">{{ entries[0].title }}</a></h3>
             <p>{{ [entries[0].company, sourceLabel(entries[0].source)].filter(Boolean).join(' · ') }}</p>
             <ul class="journal-entries">

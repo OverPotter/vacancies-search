@@ -234,6 +234,50 @@ class MailTests(TestCase):
         self.assertEqual([(item["channel"], item["automatic"]) for item in journal],
                          [("telegram", True), ("email", True), ("hh", False)])
 
+    def test_freelance_delivery_uses_its_search_and_keeps_delivery_history_scoped(self):
+        project = replace(
+            JOB, source="guru", url="https://www.guru.com/jobs/python-api/42", published_at=self.now,
+            title="Python API integration", description="Build a Python integration for the customer API.",
+        )
+        recorded = replace(project, url="https://www.guru.com/jobs/python-api/43", company="Another customer")
+        self.applications.record(recorded, "site")
+        self.store.save_resume("resume-en.pdf", PDF, "en")
+        self.store.save_resume("resume-ru.pdf", PDF, "ru")
+        self.store.enqueue(JOB, "vacancy@example.test", "Existing vacancy", "Body", self.now + timedelta(hours=1))
+        snapshot = VacancySnapshot([project, recorded], {}, ("guru",), self.now)
+        with patch.object(SmtpSettings, "from_env", return_value=SETTINGS), patch.object(
+            TelegramAccount, "status", return_value=(True, ""),
+        ), patch.object(
+            PublicApplications, "resolve",
+            return_value={project.key: ApplyOptions(email="order@example.test", telegram_url="https://t.me/project_contact")},
+        ), patch(
+            "vacancies_search.application.search.SearchService.collect", return_value=snapshot,
+        ) as collect:
+            client = TestClient(create_app(self.db), base_url="http://localhost")
+            self.addCleanup(client.close)
+            root = "?kind=freelance&source=guru&age=7d"
+            for channel in ("telegram", "mail"):
+                preview = client.post(f"/api/{channel}/batch/preview" + root).raise_for_status().json()
+                self.assertEqual([(item["url"], item["language"]) for item in preview["items"]], [(project.url, "en")])
+                self.assertEqual(preview["skipped"]["already_applied"], 1)
+                self.assertEqual(preview["items"][0]["resume_filename"], "resume-en.pdf")
+            self.assertEqual(collect.call_args.args[0].kind, "freelance")
+            self.assertEqual(client.post("/api/hh/batch/preview" + root).status_code, 422)
+            self.assertEqual(client.get("/api/mail?kind=freelance").raise_for_status().json()["items"], [])
+            confirmed = client.post(f"/api/mail/batch/{preview['id']}/confirm").raise_for_status().json()
+            self.assertEqual(confirmed, {"queued": 1, "skipped": 0})
+
+            accepted = []
+            self.assertTrue(deliver_next(self.store, accepted.append, self.now + timedelta(seconds=1)))
+            self.assertEqual([(mail.url, mail.recipient, mail.resume.name) for mail in accepted],
+                             [(project.url, "order@example.test", "resume-en.pdf")])
+            items = client.get("/api/mail?kind=freelance").raise_for_status().json()["items"]
+            self.assertEqual([(item["url"], item["status"]) for item in items], [(project.url, "sent")])
+            items = client.get("/api/mail?kind=vacancies").raise_for_status().json()["items"]
+            self.assertEqual([item["url"] for item in items], [JOB.url])
+            newest = client.get("/api/applications").raise_for_status().json()[0]
+            self.assertEqual((newest["kind"], newest["channel"], newest["automatic"]), ("freelance", "email", True))
+
     def test_resume_upload_rejects_invalid_files(self):
         with TestClient(create_app(self.db), base_url="http://localhost") as client:
             path = "/api/mail/resume?filename=resume.pdf"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 
@@ -13,6 +13,7 @@ BELARUS_OPTIONS = ("any", "yes", "no", "unknown")
 LOCATION_STATUS = ("any", "known", "unknown")
 WORK_MODES = ("any", "remote", "hybrid", "office", "unknown")
 SEARCH_KINDS = ("vacancies", "freelance")
+SearchKind = Literal["vacancies", "freelance"]
 ENGAGEMENTS = ("any", "project", "part-time", "unknown")
 PAYMENT_TYPES = ("any", "fixed", "hourly", "unknown")
 
@@ -77,7 +78,7 @@ class SearchRequest:
     tags: tuple[str, ...] = ()
     source_filter: str = ""
     hh_areas: tuple[str, ...] = ()
-    kind: str = "vacancies"
+    kind: SearchKind = "vacancies"
     engagement: str = "any"
     payment: str = "any"
 

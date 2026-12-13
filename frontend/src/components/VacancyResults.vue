@@ -30,7 +30,7 @@ function applicationsFor(job: Vacancy) {
     <header class="results-header">
       <div>
         <h2 id="results-title">{{ freelance ? 'Заказы и подработки' : 'Вакансии' }} <span v-if="props.data" class="results-total">{{ props.data.total.toLocaleString('ru') }}</span></h2>
-        <p v-if="props.data && !freelance" role="status">В этой выдаче с откликом · {{ props.data.applied_total }} из {{ props.data.total }}</p>
+        <p v-if="props.data" role="status">В этой выдаче с откликом · {{ props.data.applied_total }} из {{ props.data.total }}</p>
         <p v-else-if="!props.data">Сначала свежие публикации</p>
       </div>
       <a v-if="props.report && props.data?.total && !props.busy" :href="'/api/report.md?' + props.report"
@@ -61,7 +61,7 @@ function applicationsFor(job: Vacancy) {
             <span v-if="job.payment !== 'unknown'" class="mode">{{ paymentLabels[job.payment] }}</span>
             <span v-if="job.duration">Срок · {{ job.duration }}</span>
           </div>
-          <ApplicationControl v-else :job="job" :entries="applicationsFor(job)"
+          <ApplicationControl :kind="props.kind" :job="job" :entries="applicationsFor(job)"
             :unavailable="props.applicationsUnavailable" :save="props.recordApplication" @compose="emit('compose', $event)" />
         </div>
         <div class="vacancy-details">
