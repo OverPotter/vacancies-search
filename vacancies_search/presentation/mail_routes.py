@@ -5,6 +5,7 @@ from typing import Callable, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from vacancies_search.application.search import SearchProgress
 from vacancies_search.domain.mail import ApplicationLanguage, MailDraft, application_language, is_email_address, render_template
 from vacancies_search.domain.models import Job, SearchResult
 from vacancies_search.domain.telegram import (
@@ -12,6 +13,7 @@ from vacancies_search.domain.telegram import (
 )
 from vacancies_search.infrastructure.sqlite_apply import PublicApplications
 from vacancies_search.infrastructure.sqlite_mail import MissingResumeError, SqliteMail
+from vacancies_search.presentation.progress import PROGRESS_STREAM, stream_progress
 
 
 MAX_RESUME_SIZE = 5 * 1024 * 1024
@@ -138,7 +140,7 @@ def mail_routes(
     def preview_batch(request: Request, response: Response):
         if not telegram:
             require_sender()
-        return preview(request, response, [store])
+        return preview_response(request, response, [store])
 
     def available_stores() -> list[SqliteMail]:
         candidates = [store] if sender else []
@@ -148,12 +150,23 @@ def mail_routes(
             raise HTTPException(503, "Подключите SMTP или Telegram.")
         return candidates
 
-    def preview(request: Request, response: Response, stores: list[SqliteMail], *, auto=False):
+    def preview_response(request: Request, response: Response, stores: list[SqliteMail], *, auto=False):
+        query = request.url.query
+        if PROGRESS_STREAM in request.headers.get("accept", ""):
+            return stream_progress(
+                lambda progress: preview(query, stores, auto=auto, progress=progress),
+                "Не удалось подготовить список получателей. Попробуйте ещё раз.",
+            )
         response.headers["Cache-Control"] = "no-store"
+        return preview(query, stores, auto=auto)
+
+    def preview(
+        query: str, stores: list[SqliteMail], *, auto=False, progress: Optional[SearchProgress] = None,
+    ):
         resumes = store.resumes()
         if not resumes:
             raise HTTPException(409, "Сначала загрузите резюме в PDF.")
-        result = batch_search(request.url.query)
+        result = batch_search(query)
         blocked = store.blocked_keys()
         drafts = []
         items = []
@@ -164,7 +177,8 @@ def mail_routes(
             skipped["caption_too_long"] = 0
         channels = [(candidate.channel, {lang: candidate.template(lang) for lang in ("ru", "en")},
                      candidate.blocked_recipients()) for candidate in stores]
-        inspected = contacts.resolve([job for job in result.jobs if not result.is_listed_in(job, blocked)])
+        candidates = [job for job in result.jobs if not result.is_listed_in(job, blocked)]
+        inspected = contacts.resolve(candidates, progress=progress)
         scan = {key: sum(item.status == key for item in inspected.values())
                 for key in ("checked", "pending", "unavailable")}
         scan["found"] = sum(
@@ -212,7 +226,9 @@ def mail_routes(
                     telegram_forms.append({"title": job.title, "url": job.url, "telegram_url": bot_link})
                 else:
                     skipped[skip] = skipped.get(skip, 0) + 1
-        identifier = store.save_preview(drafts, datetime.now(timezone.utc), auto=auto) if drafts else None
+        identifier = None
+        if drafts and (progress is None or not scan["pending"]):
+            identifier = store.save_preview(drafts, datetime.now(timezone.utc), auto=auto)
         return {"id": identifier, "items": items, "resume": resumes.get("ru") or resumes.get("en"),
                 "skipped": skipped, "scan": scan, "telegram_forms": telegram_forms,
                 "fetched_at": result.fetched_at.isoformat(),
@@ -233,7 +249,7 @@ def mail_routes(
     if alternate is not None:
         @router.post("/batch/auto/preview")
         def preview_auto_batch(request: Request, response: Response):
-            return preview(request, response, available_stores(), auto=True)
+            return preview_response(request, response, available_stores(), auto=True)
 
         @router.post("/batch/auto/{identifier}/confirm", status_code=201)
         def confirm_auto_batch(identifier: str):

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const props = defineProps<{ label: string; value?: number; total?: number }>()
+const props = defineProps<{ label: string; value?: number; total?: number; detail?: string }>()
 </script>
 
 <template>
@@ -10,6 +10,7 @@ const props = defineProps<{ label: string; value?: number; total?: number }>()
     </div>
     <progress :value="props.total ? (props.value ?? 0) : undefined" :max="props.total || undefined"
       :aria-label="props.label" />
+    <small v-if="props.detail" class="progress-detail">{{ props.detail }}</small>
   </div>
 </template>
 
@@ -28,6 +29,7 @@ const props = defineProps<{ label: string; value?: number; total?: number }>()
   gap: 3px 12px;
 }
 .progress-count { font-variant-numeric: tabular-nums; }
+.progress-detail { font-size: 12px; font-variant-numeric: tabular-nums; }
 progress {
   display: block;
   width: 100%;

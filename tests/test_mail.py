@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -348,3 +349,46 @@ class MailTests(TestCase):
             repeated = client.post(path + "24h").json()
             self.assertIsNone(repeated["id"])
             self.assertEqual(repeated["skipped"]["duplicate_recipient"], 1)
+
+    def test_batch_stream_reports_each_page_and_only_final_preview_can_be_confirmed(self):
+        jobs = [
+            replace(JOB, url=f"https://career.habr.com/vacancies/{index}", published_at=self.now)
+            for index in range(1, 26)
+        ]
+        snapshot = VacancySnapshot(jobs, {}, ("habr",), self.now)
+        self.store.save_resume("resume-en.pdf", PDF, "en")
+
+        def inspect(job):
+            number = job.url.rsplit("/", 1)[-1]
+            return ApplyOptions(email=f"dev{number}@example.test",
+                                telegram_url=f"https://t.me/recruiter{number}", status="checked")
+
+        with patch.object(SmtpSettings, "from_env", return_value=SETTINGS), patch(
+            "vacancies_search.application.search.SearchService.collect", return_value=snapshot,
+        ), patch("vacancies_search.infrastructure.sqlite_apply.inspect_page", side_effect=inspect) as fetch:
+            client = TestClient(create_app(self.db), base_url="http://localhost")
+            self.addCleanup(client.close)
+
+            def preview(channel):
+                path = f"/api/{channel}/batch/preview?source=habr&age=24h"
+                with client.stream("POST", path, headers={"Accept": "application/x-ndjson"}) as response:
+                    response.raise_for_status()
+                    self.assertEqual(response.headers["X-Accel-Buffering"], "no")
+                    frames = [json.loads(line) for line in response.iter_lines()]
+                self.assertEqual(frames[-1]["type"], "result")
+                self.assertTrue(all(frame["type"] == "progress" and frame["total"] == 25 for frame in frames[:-1]))
+                return [frame["completed"] for frame in frames[:-1]], frames[-1]["payload"]
+
+            counts, partial = preview("mail")
+            self.assertEqual(counts, list(range(25)))
+            self.assertIsNone(partial["id"])
+            self.assertEqual(partial["scan"]["pending"], 1)
+            counts, complete = preview("mail")
+            self.assertEqual(counts, [24, 25])
+            self.assertTrue(complete["id"])
+            self.assertEqual(len(complete["items"]), 25)
+            counts, telegram = preview("telegram")
+            self.assertEqual(counts, [25])
+            self.assertEqual(len(telegram["items"]), 25)
+            self.assertEqual(fetch.call_count, 25)
+            self.assertEqual(self.store.list(), [])

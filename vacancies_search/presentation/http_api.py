@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import sqlite3
 from collections import Counter
@@ -13,7 +12,7 @@ from typing import Callable, Sequence
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from vacancies_search.application.cache import CachedSearch, CachedSnapshot
@@ -38,6 +37,7 @@ from vacancies_search.infrastructure.sqlite_apply import PublicApplications
 from vacancies_search.presentation.application_routes import application_routes
 from vacancies_search.presentation.hh_batch_routes import hh_batch_routes
 from vacancies_search.presentation.mail_routes import local_mail_request, mail_routes
+from vacancies_search.presentation.progress import PROGRESS_STREAM, stream_progress
 from vacancies_search.presentation.telegram_auth_routes import telegram_auth_routes
 from vacancies_search.reporting.markdown import render_markdown, short_description
 from vacancies_search.reporting.structured import render_json
@@ -45,7 +45,6 @@ from vacancies_search.reporting.structured import render_json
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 logger = logging.getLogger(__name__)
-SEARCH_STREAM = "application/x-ndjson"
 SEARCH_PARAMETERS = [
     {"name": name, "in": "query", "schema": schema}
     for name, schema in (
@@ -252,7 +251,7 @@ def create_app(
 
     @app.post("/api/refresh", openapi_extra={"parameters": DASHBOARD_PARAMETERS})
     def refresh_search(request: Request):
-        if SEARCH_STREAM not in request.headers.get("accept", ""):
+        if PROGRESS_STREAM not in request.headers.get("accept", ""):
             return run(request, dashboard=True, refresh=True)
 
         try:
@@ -260,43 +259,11 @@ def create_app(
         except ValueError as error:
             return JSONResponse({"error": str(error)}, status_code=400)
 
-        async def frames():
-            loop = asyncio.get_running_loop()
-            events: asyncio.Queue = asyncio.Queue()
-            closed = False
+        def collect(progress):
+            cached = search.load(sources, query, refresh=True, progress=progress)
+            return _dashboard_payload(cached, query, datetime.now(timezone.utc), page, applications.vacancy_keys())
 
-            def publish(event: dict) -> None:
-                if not closed:
-                    loop.call_soon_threadsafe(events.put_nowait, event)
-
-            def progress(completed: int, total: int) -> None:
-                publish({"type": "progress", "completed": completed, "total": total})
-
-            def collect() -> None:
-                try:
-                    cached = search.load(sources, query, refresh=True, progress=progress)
-                    result = _dashboard_payload(cached, query, datetime.now(timezone.utc), page,
-                                                applications.vacancy_keys())
-                    publish({"type": "result", "payload": result})
-                except Exception:
-                    logger.exception("Ошибка обновления вакансий")
-                    publish({"type": "error", "error": "Не удалось обновить вакансии. Попробуйте ещё раз."})
-
-            worker = asyncio.create_task(asyncio.to_thread(collect))
-            try:
-                while True:
-                    event = await events.get()
-                    yield json.dumps(event, ensure_ascii=False) + "\n"
-                    if event["type"] != "progress":
-                        break
-            finally:
-                closed = True
-                worker.cancel()
-
-        return StreamingResponse(
-            frames(), media_type=SEARCH_STREAM,
-            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "Vary": "Accept"},
-        )
+        return stream_progress(collect, "Не удалось обновить вакансии. Попробуйте ещё раз.")
 
     if (frontend / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=frontend / "assets"), name="assets")

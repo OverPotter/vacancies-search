@@ -1,36 +1,7 @@
 import { computed, onMounted, onUnmounted, reactive, shallowRef } from 'vue'
 import { emptyFilters, type Age, type Filters, type SearchProgress, type SearchResponse } from '../search'
 
-const streamType = 'application/x-ndjson'
-type SearchFrame = ({ type: 'progress' } & SearchProgress)
-  | { type: 'result'; payload: SearchResponse }
-  | { type: 'error'; error: string }
-
-async function readSearch(response: Response, onProgress: (progress: SearchProgress) => void) {
-  if (!response.body || !response.headers.get('content-type')?.startsWith(streamType)) {
-    return response.json()
-  }
-
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
-  let remainder = ''
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      const lines = (remainder + value).split('\n')
-      remainder = lines.pop() ?? ''
-      for (const line of lines) {
-        const frame: SearchFrame = JSON.parse(line)
-        if (frame.type === 'result') return frame.payload
-        if (frame.type === 'error') throw new Error(frame.error)
-        onProgress(frame)
-      }
-    }
-  } finally {
-    reader.releaseLock()
-  }
-  throw new Error('Поиск прервался. Попробуйте ещё раз.')
-}
+import { progressStream, readProgress } from '../progress'
 
 export function useVacancies() {
   const keyword = shallowRef('Python')
@@ -75,11 +46,11 @@ export function useVacancies() {
       const path = refresh ? '/api/refresh' : '/api/search'
       const response = await fetch(path + '?' + params, {
         method: refresh ? 'POST' : 'GET', signal: current.signal,
-        headers: refresh ? { Accept: streamType } : undefined,
+        headers: refresh ? { Accept: progressStream } : undefined,
       })
-      const payload = await readSearch(response, (progress) => {
+      const payload = await readProgress<SearchResponse & { error?: string }>(response, (progress) => {
         if (!current.signal.aborted) searchProgress.value = progress
-      })
+      }, 'Поиск прервался. Попробуйте ещё раз.')
       if (current.signal.aborted) return
       if ((response.status === 502 || payload.cache_status === 'unavailable') && payload.source_errors) {
         if (quiet) return

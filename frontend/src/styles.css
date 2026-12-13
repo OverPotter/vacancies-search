@@ -339,6 +339,7 @@ h2 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .mail-preview p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .mail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mail-batch { max-width: none; }
+.batch-progress { padding: 12px; border: 1px solid var(--panel-line); border-radius: 8px; background: var(--accent-hover); }
 .mail-batch .select-control { max-width: 240px; }
 .mail-batch-preview { display: grid; gap: 8px; justify-items: start; }
 .batch-recipients {

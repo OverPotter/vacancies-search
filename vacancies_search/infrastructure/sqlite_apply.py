@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
+from typing import Optional
 
+from vacancies_search.application.search import SearchProgress
 from vacancies_search.domain.apply import ApplyOptions
 from vacancies_search.domain.models import Job
 from .apply_pages import direct_options, inspect_page, supported_page
@@ -28,7 +30,9 @@ class PublicApplications:
                 )
             """)
 
-    def resolve(self, jobs: list[Job], max_pages: int = 24) -> dict[str, ApplyOptions]:
+    def resolve(
+        self, jobs: list[Job], max_pages: int = 24, *, progress: Optional[SearchProgress] = None,
+    ) -> dict[str, ApplyOptions]:
         now = datetime.now(timezone.utc)
         results = {}
         uncached = []
@@ -54,10 +58,20 @@ class PublicApplications:
                 else:
                     results[job.key] = direct
             selected = uncached[:max_pages]
+            completed = sum(value.status in {"checked", "unavailable"} for value in results.values())
+            total = completed + len(uncached)
+            if progress:
+                progress(completed, total)
             if not selected:
                 return results
+            fresh = {}
             with ThreadPoolExecutor(max_workers=8) as pool:
-                fresh = dict(zip((job.key for job in selected), pool.map(inspect_page, selected)))
+                futures = {pool.submit(inspect_page, job): job.key for job in selected}
+                for future in as_completed(futures):
+                    fresh[futures[future]] = future.result()
+                    completed += 1
+                    if progress:
+                        progress(completed, total)
             with closing(sqlite3.connect(self.path)) as db, db:
                 db.execute("DELETE FROM public_applications WHERE expires_at <= ?", (now.isoformat(),))
                 db.executemany("""

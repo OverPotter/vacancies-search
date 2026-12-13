@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
-import { formatDate, inspectVacancy, type Age, type ApplicationLanguage, type Vacancy } from '../search'
+import { formatDate, inspectVacancy, type Age, type ApplicationLanguage, type SearchProgress, type Vacancy } from '../search'
+import { progressStream, readProgress } from '../progress'
 import { telegramContact } from '../telegram'
 import HeadHunterBatch from './HeadHunterBatch.vue'
 import OperationProgress from './OperationProgress.vue'
@@ -95,8 +96,18 @@ const batchMode = shallowRef<DeliveryChannel>('mail')
 const batchEndpoint = computed(() => '/api/' + batchMode.value + '/batch')
 const period = shallowRef<Exclude<Age, 'all'>>('24h')
 const preview = shallowRef<BatchPreview | null>(null)
-const scanProcessed = computed(() => (preview.value?.scan.checked ?? 0) + (preview.value?.scan.unavailable ?? 0))
-const scanTotal = computed(() => scanProcessed.value + (preview.value?.scan.pending ?? 0))
+const batchProgress = shallowRef<SearchProgress | null>(null)
+const batchElapsed = shallowRef(0)
+const batchEstimate = shallowRef<number | null>(null)
+const batchProgressLabel = computed(() => {
+  const progress = batchProgress.value
+  if (!progress?.total) return 'Готовим список получателей…'
+  return progress.completed < progress.total ? 'Проверяем страницы вакансий' : 'Собираем список получателей…'
+})
+const batchTiming = computed(() => {
+  const elapsed = `Прошло ${formatDuration(batchElapsed.value)}`
+  return batchEstimate.value ? `${elapsed} · Осталось примерно ${formatDuration(batchEstimate.value)}` : elapsed
+})
 const queue = computed(() => {
   const now = Date.now()
   const sending = outbox.value.filter(item => item.status === 'sending')
@@ -118,6 +129,11 @@ const batchQuery = computed(() => {
   return query.toString()
 })
 let poll: number | undefined
+let batchRequest: AbortController | undefined
+
+function formatDuration(seconds: number) {
+  return seconds < 60 ? `${seconds} сек` : `${Math.floor(seconds / 60)} мин ${seconds % 60} сек`
+}
 
 const telegramTarget = computed(() => {
   const current = telegramContact(recipient.value)
@@ -261,6 +277,7 @@ async function startEditor() {
 
 watch(job, (value) => { if (value) void startEditor() })
 watch([batchQuery, () => props.snapshotAt], () => { preview.value = null })
+watch([batchOpen, batchQuery, () => props.snapshotAt, () => props.searchBusy], () => { batchRequest?.abort() })
 onMounted(async () => {
   poll = window.setInterval(() => {
     if (outbox.value.some(item => item.status === 'queued' || item.status === 'sending') ||
@@ -274,7 +291,10 @@ onMounted(async () => {
     loadingMailbox.value = false
   }
 })
-onUnmounted(() => { if (poll !== undefined) window.clearInterval(poll) })
+onUnmounted(() => {
+  if (poll !== undefined) window.clearInterval(poll)
+  batchRequest?.abort()
+})
 
 async function saveTemplate() {
   action.value = 'template'
@@ -386,19 +406,49 @@ async function prepareBatch() {
   if (!query || (batchMode.value !== 'telegram' && !connected.value) || !hasResume.value || props.searchBusy || working.value) return
   error.value = ''
   message.value = ''
+  preview.value = null
+  batchProgress.value = null
+  batchElapsed.value = 0
+  batchEstimate.value = null
   action.value = 'prepare'
+  const controller = new AbortController()
+  batchRequest = controller
+  const started = performance.now()
+  const timer = window.setInterval(() => { batchElapsed.value = Math.floor((performance.now() - started) / 1000) }, 1000)
+  let baseline: { progress: SearchProgress; time: number } | undefined
+
+  function updateProgress(progress: SearchProgress) {
+    if (controller.signal.aborted) return
+    batchProgress.value = progress
+    const now = performance.now()
+    if (!baseline || baseline.progress.total !== progress.total || baseline.progress.completed > progress.completed) {
+      baseline = { progress, time: now }
+      batchEstimate.value = null
+    }
+    const processed = progress.completed - baseline.progress.completed
+    const elapsed = (now - baseline.time) / 1000
+    const remaining = progress.total - progress.completed
+    if (!remaining) batchEstimate.value = null
+    else if (processed >= 8 && elapsed >= 1) batchEstimate.value = Math.ceil(remaining * elapsed / processed / 5) * 5
+  }
+
   try {
+    let payload: BatchPreview
     do {
       const response = await requireSuccess(await fetch(target + '/preview?' + query, {
-        method: 'POST',
+        method: 'POST', signal: controller.signal, headers: { Accept: progressStream },
       }), 'Не удалось подготовить список получателей.')
-      const payload: BatchPreview = await response.json()
-      if (!batchOpen.value || query !== batchQuery.value || batchEndpoint.value !== target || props.snapshotAt !== snapshotAt) return
-      preview.value = payload
-    } while (preview.value.scan.pending > 0)
+      payload = await readProgress<BatchPreview>(response, updateProgress, 'Проверка прервалась. Сформируйте список заново.')
+      if (controller.signal.aborted || query !== batchQuery.value || props.snapshotAt !== snapshotAt) return
+      const completed = payload.scan.checked + payload.scan.unavailable
+      updateProgress({ completed, total: completed + payload.scan.pending })
+    } while (payload.scan.pending > 0)
+    preview.value = payload
   } catch (reason) {
-    feedback(reason, 'Не удалось подготовить список получателей.')
+    if (!controller.signal.aborted) feedback(reason, 'Не удалось подготовить список получателей.')
   } finally {
+    window.clearInterval(timer)
+    batchRequest = undefined
     action.value = null
   }
 }
@@ -468,7 +518,7 @@ async function cancel(id: string, target: DeliveryChannel) {
       <button class="button" type="button" @click="refreshMailbox">Повторить</button>
     </div>
     <OperationProgress v-if="loadingMailbox" label="Загружаем очередь и историю откликов…" />
-    <OperationProgress v-if="working" :label="operationLabel" />
+    <OperationProgress v-if="working && action !== 'prepare' && action !== 'confirm'" :label="operationLabel" />
     <OperationProgress v-if="queue.sending.length || queue.waiting.length"
       :label="`Очередь отправки · сейчас ${queue.sending.length}, ожидают ${queue.waiting.length}`" />
     <div class="mail-resume">
@@ -549,15 +599,18 @@ async function cancel(id: string, target: DeliveryChannel) {
           </select>
         </span>
       </label>
-      <p v-if="!hasResume">Загрузите PDF, чтобы подготовить рассылку.</p>
+      <p v-if="searchBusy" role="status">Ждём завершения поиска вакансий.</p>
+      <p v-else-if="!hasResume">Загрузите PDF, чтобы подготовить рассылку.</p>
       <p v-else-if="!query && !searchBusy">Выполните поиск вакансий, чтобы подготовить рассылку.</p>
+      <p v-else-if="batchMode === 'mail' && !connected">Подключите SMTP, чтобы подготовить рассылку.</p>
       <div class="mail-actions">
         <button class="button" type="submit"
           :disabled="working || searchBusy || !query || (batchMode !== 'telegram' && !connected) || !hasResume">
-          {{ working ? 'Проверяем страницы…' : preview?.scan.pending ? 'Проверить ещё страницы' : 'Сформировать список получателей' }}
+          {{ action === 'prepare' ? 'Готовим список…' : 'Сформировать список получателей' }}
         </button>
       </div>
-      <OperationProgress v-if="working && action === 'prepare'" label="Проверяем страницы и ищем контакты…" />
+      <OperationProgress v-if="action === 'prepare'" class="batch-progress" :label="batchProgressLabel"
+        :value="batchProgress?.completed" :total="batchProgress?.total" :detail="batchTiming" />
       <div v-if="preview" class="mail-batch-preview">
         <p role="status">Получателей · {{ preview.items.length }}</p>
         <p>Данные поиска · <time :datetime="preview.fetched_at">{{ formatDate(preview.fetched_at, true) }}</time></p>
@@ -568,9 +621,6 @@ async function cancel(id: string, target: DeliveryChannel) {
         <p v-if="preview.skipped.missing_resume_ru">Без резюме RU · {{ preview.skipped.missing_resume_ru }}</p>
         <p v-if="preview.skipped.missing_resume_en">Без резюме EN · {{ preview.skipped.missing_resume_en }}</p>
         <p v-if="preview.scan.checked">Дополнительно найдено на сайтах вакансий · {{ preview.scan.found }} из {{ preview.scan.checked }} проверенных</p>
-        <p v-if="preview.scan.pending" role="status">Осталось проверить страниц · {{ preview.scan.pending }}</p>
-        <OperationProgress v-if="action === 'prepare' && scanTotal"
-          label="Проверка страниц вакансий" :value="scanProcessed" :total="scanTotal" />
         <p v-if="preview.scan.unavailable">Страниц недоступно · {{ preview.scan.unavailable }}</p>
         <p v-if="preview.failed_sources.length" role="status">Недоступных источников · {{ preview.failed_sources.length }}</p>
         <div v-if="preview.telegram_forms?.length" class="journal-message">
@@ -603,9 +653,12 @@ async function cancel(id: string, target: DeliveryChannel) {
         </details>
         <button v-if="preview.id" class="button primary" type="button" :disabled="working || searchBusy || !connected"
           @click="confirmBatch">Отправить всем · {{ preview.items.length }}</button>
+        <p v-if="preview.id && !connected && batchMode === 'telegram'" role="status">Подключите Telegram для отправки.</p>
+        <OperationProgress v-if="action === 'confirm'" class="batch-progress" :label="operationLabel" />
       </div>
+      <p v-if="error" class="application-error" role="alert">{{ error }}</p>
     </form>
-    <p v-if="error" class="journal-message application-error" role="alert">{{ error }}</p>
+    <p v-if="error && !batchOpen" class="journal-message application-error" role="alert">{{ error }}</p>
     <p v-if="message" class="loading-line" role="status">{{ message }}</p>
     <details v-if="outbox.length" class="application-list">
       <summary>Очередь и история отправки · {{ outbox.length }}</summary>
