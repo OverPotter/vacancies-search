@@ -1,35 +1,30 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
+import { shallowRef } from 'vue'
 
+type Theme = 'auto' | 'light' | 'dark'
 const root = document.documentElement
-const system = window.matchMedia('(prefers-color-scheme: dark)')
-const preference = shallowRef(root.dataset.theme)
-const systemDark = shallowRef(system.matches)
-const isDark = computed(() => preference.value ? preference.value === 'dark' : systemDark.value)
+const saved = root.dataset.theme
+const preference = shallowRef<Theme>(saved === 'dark' || saved === 'light' ? saved : 'auto')
 
-function updateSystem(event: MediaQueryListEvent) {
-  systemDark.value = event.matches
-}
-
-function toggle() {
-  const theme = isDark.value ? 'light' : 'dark'
+function selectTheme(event: Event) {
+  const theme = (event.target as HTMLSelectElement).value as Theme
   preference.value = theme
-  root.dataset.theme = theme
+  if (theme === 'auto') delete root.dataset.theme
+  else root.dataset.theme = theme
   try {
     localStorage.setItem('vacancies-theme', theme)
   } catch {
     // The chosen theme remains active for the current page.
   }
 }
-
-onMounted(() => system.addEventListener('change', updateSystem))
-onUnmounted(() => system.removeEventListener('change', updateSystem))
 </script>
 
 <template>
-  <button class="button theme-toggle" type="button" aria-label="Тёмная тема"
-    :aria-pressed="isDark" @click="toggle">
-    <span aria-hidden="true">{{ isDark ? '☀' : '☾' }}</span>
-    <span class="theme-label">Тёмная тема</span>
-  </button>
+  <span class="select-control theme-control">
+    <select :value="preference" aria-label="Тема оформления" @change="selectTheme">
+      <option value="auto">Тема системы</option>
+      <option value="light">Светлая тема</option>
+      <option value="dark">Тёмная тема</option>
+    </select>
+  </span>
 </template>

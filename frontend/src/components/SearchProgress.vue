@@ -41,7 +41,7 @@ onUnmounted(() => window.clearInterval(timer))
   margin-bottom: 16px;
   padding: 14px 18px;
   border-inline-start: 3px solid var(--accent);
-  background: linear-gradient(110deg, var(--tint), var(--paper) 72%);
+  background: var(--accent-hover);
 }
 
 .search-progress-heading {
@@ -53,7 +53,8 @@ onUnmounted(() => window.clearInterval(timer))
 }
 
 .search-progress strong {
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 520;
 }
 
 .search-progress span,

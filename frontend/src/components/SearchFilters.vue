@@ -28,7 +28,7 @@ function reset() {
 </script>
 
 <template>
-  <form id="filters" class="filter-panel panel" @submit.prevent="apply">
+  <form id="vacancy-filters" class="filter-panel panel" aria-label="Фильтры вакансий" @submit.prevent="apply">
     <div class="filter-heading">
       <h2>Фильтры <span v-if="props.count" class="filter-count">{{ props.count }}</span></h2>
       <button class="text-button" type="button" :disabled="props.busy" @click="reset">Сбросить</button>

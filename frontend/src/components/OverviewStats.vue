@@ -11,10 +11,10 @@ const stats = computed(() => {
   const sevenDays = threeDays + (counts?.last_7_days ?? 0)
   const total = sevenDays + (counts?.older ?? 0) + (counts?.unknown ?? 0)
   return [
-    { key: 'all', label: 'Всего найдено', icon: '▤', value: total },
-    { key: '24h', label: 'За 24 часа', icon: '◷', value: recent },
-    { key: '3d', label: 'За 3 дня', icon: '▦', value: threeDays },
-    { key: '7d', label: 'За 7 дней', icon: '▦', value: sevenDays },
+    { key: 'all', label: 'Всего найдено', value: total },
+    { key: '24h', label: 'За 24 часа', value: recent },
+    { key: '3d', label: 'За 3 дня', value: threeDays },
+    { key: '7d', label: 'За 7 дней', value: sevenDays },
   ] as const
 })
 </script>
@@ -24,7 +24,6 @@ const stats = computed(() => {
     <button v-for="stat in stats" :key="stat.key" class="stat-card"
       :aria-pressed="props.active === stat.key" type="button" @click="emit('select', stat.key)">
       <span class="stat-label">{{ stat.label }}</span>
-      <span class="stat-icon" aria-hidden="true">{{ stat.icon }}</span>
       <strong>{{ props.counts ? stat.value.toLocaleString('ru') : '—' }}</strong>
       <span v-if="stat.key !== 'all' && props.counts && stats[0].value" class="stat-track" aria-hidden="true">
         <span :style="{ width: (100 * stat.value / stats[0].value) + '%' }"></span>

@@ -95,14 +95,14 @@ watch(() => props.deliveryReady, () => { void refresh() })
     <div class="telegram-connection-header mail-actions">
       <div>
         <strong>Личный Telegram</strong>
-        <p v-if="connection?.profile" role="status">
+        <p v-if="connection?.profile" class="telegram-profile" role="status">
           Подключён
           <span v-if="connection.profile.name"> · {{ connection.profile.name }}</span>
           <span v-if="connection.profile.username"> · @{{ connection.profile.username }}</span>
           <span v-if="!connection.profile.username"> · номер •••• {{ connection.profile.phone_tail }}</span>
         </p>
         <p v-else-if="connection">Аккаунт не подключён</p>
-        <p v-if="connection?.profile && !connection.ready">{{ connection.detail }}</p>
+        <p v-if="connection?.profile && !connection.ready" class="telegram-warning" role="status">{{ connection.detail }}</p>
       </div>
       <button v-if="!connection?.profile && step === 'closed'" class="button" type="button"
         @click="changeStep('credentials')">Подключить Telegram</button>

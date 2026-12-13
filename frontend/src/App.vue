@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 import type { Channel } from './applications'
 import ApplicationJournal from './components/ApplicationJournal.vue'
 import ApplicationMail from './components/ApplicationMail.vue'
@@ -21,6 +21,24 @@ const {
   load: loadApplications, record, remove,
 } = useApplications()
 const draftJob = shallowRef<Vacancy | null>(null)
+const filtersOpen = shallowRef(window.location.hash === '#filters')
+const navigation = [
+  { id: 'main', label: 'Поиск вакансий', icon: '⌕' },
+  { id: 'results', label: 'Результаты', icon: '▤' },
+  { id: 'applications', label: 'Отклики', icon: '✓' },
+  { id: 'mail', label: 'Отправка', icon: '✉' },
+  { id: 'filters', label: 'Фильтры', icon: '≡' },
+  { id: 'sources', label: 'Источники', icon: '◈' },
+]
+const currentSection = shallowRef(window.location.hash.slice(1) || 'main')
+
+function updateSection() {
+  currentSection.value = window.location.hash.slice(1) || 'main'
+  if (currentSection.value === 'filters') filtersOpen.value = true
+}
+
+onMounted(() => window.addEventListener('hashchange', updateSection))
+onUnmounted(() => window.removeEventListener('hashchange', updateSection))
 
 function mailSent() {
   void loadApplications(true)
@@ -47,20 +65,19 @@ const snapshot = computed(() => data.value && data.value.cache_status !== 'unava
     <aside class="sidebar">
       <a class="brand" href="#main">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span>Вакансии<small>Поиск по открытым источникам</small></span>
+        <span>Вакансии</span>
       </a>
 
       <nav aria-label="Разделы дашборда">
-        <a href="#main" class="nav-primary"><span aria-hidden="true">⌕</span> Поиск вакансий</a>
-        <a href="#results"><span aria-hidden="true">▤</span> Результаты</a>
-        <a href="#applications"><span aria-hidden="true">✓</span> Отклики</a>
-        <a href="#mail"><span aria-hidden="true">✉</span> Отправка</a>
-        <a href="#filters"><span aria-hidden="true">≡</span> Фильтры</a>
-        <a href="#sources"><span aria-hidden="true">◈</span> Источники</a>
+        <a v-for="item in navigation" :key="item.id" :href="'#' + item.id"
+          :aria-current="currentSection === item.id ? 'location' : undefined"
+          @click="item.id === 'filters' && (filtersOpen = true)">
+          <span aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
+        </a>
       </nav>
 
       <div class="sidebar-cache">
-        <span class="cache-indicator" aria-hidden="true"></span>
+        <span class="cache-indicator" :class="{ 'is-ready': snapshot }" aria-hidden="true"></span>
         <div>
           <strong>Локальный кэш</strong>
           <span v-if="snapshot">Данные от {{ formatDate(snapshot.fetched_at, true) }}</span>
@@ -70,20 +87,15 @@ const snapshot = computed(() => data.value && data.value.cache_status !== 'unava
     </aside>
 
     <main id="main" class="dashboard" tabindex="-1">
-      <div class="topbar">
-        <span class="topbar-path">Рабочая панель <span aria-hidden="true">/</span> <b>Поиск</b></span>
+      <header class="topbar">
+        <h1>Поиск вакансий</h1>
         <div class="topbar-actions">
           <ThemeToggle />
           <button class="button refresh" type="button" :disabled="loading" @click="refresh"><span aria-hidden="true">↻</span> Обновить источники</button>
         </div>
-      </div>
+      </header>
 
       <div class="content">
-        <header class="intro">
-          <h1>Поиск вакансий</h1>
-          <p>Открытые вакансии с сайтов компаний, площадок и Telegram.</p>
-        </header>
-
         <form class="search-panel panel" @submit.prevent="submit">
           <div class="search-field">
             <label for="keyword">Вакансия или навык</label>
@@ -97,7 +109,7 @@ const snapshot = computed(() => data.value && data.value.cache_status !== 'unava
             <input id="company" v-model="company" type="search" maxlength="100" placeholder="Любая компания" />
           </div>
           <button class="button primary" :disabled="loading" type="submit">
-            {{ refreshing ? 'Ищем вакансии…' : 'Найти вакансии' }} <span v-if="!refreshing" aria-hidden="true">→</span>
+            {{ refreshing ? 'Ищем вакансии…' : 'Найти вакансии' }}
           </button>
         </form>
 
@@ -109,20 +121,16 @@ const snapshot = computed(() => data.value && data.value.cache_status !== 'unava
         <p v-else-if="data?.cache_status === 'stale'" class="notice" role="status">Источники не ответили. Показаны сохранённые результаты.</p>
 
         <div class="results-layout">
-          <div class="results-column">
-            <VacancyResults :data="data" :busy="loading" :refreshing="refreshing" :error="error" :report="reportQuery"
-              :applications="byVacancy" :applications-unavailable="applicationsLoading || !!applicationsError"
-              :record-application="recordApplication"
-              @page="setPage" @reset="resetFilters" @compose="draftJob = $event" />
-            <ApplicationJournal :items="applications" :groups="byVacancy" :loading="applicationsLoading"
-              :error="applicationsError" :remove="removeApplication" @retry="loadApplications" />
-            <ApplicationMail v-model:job="draftJob" :query="reportQuery" :search-busy="loading"
-              :snapshot-at="snapshot?.fetched_at"
-              @sent="mailSent" />
-          </div>
           <div class="controls">
-            <SearchFilters v-model="filters" :facets="data?.facets" :busy="loading" :count="activeFilters"
-              @apply="applyFilters" @reset="resetFilters" />
+            <section id="filters" class="filter-disclosure">
+              <button class="button filter-toggle" type="button" aria-controls="vacancy-filters"
+                :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">
+                Фильтры <span v-if="activeFilters" class="filter-count">{{ activeFilters }}</span>
+                <span class="filter-chevron" aria-hidden="true">⌄</span>
+              </button>
+              <SearchFilters v-model="filters" :facets="data?.facets" :busy="loading" :count="activeFilters"
+                :class="{ 'is-expanded': filtersOpen }" @apply="applyFilters" @reset="resetFilters" />
+            </section>
             <details id="sources" class="panel source-panel" :open="failures.length > 0">
               <summary>Источники <span v-if="data">{{ data.sources_succeeded.length }} ответили</span></summary>
               <p v-if="snapshot">Обновлено {{ formatDate(snapshot.fetched_at, true) }}.</p>
@@ -134,6 +142,17 @@ const snapshot = computed(() => data.value && data.value.cache_status !== 'unava
                 <li v-for="name in data.sources_succeeded" :key="name">{{ sourceLabel(name) }}</li>
               </ul>
             </details>
+          </div>
+          <div class="results-column">
+            <VacancyResults :data="data" :busy="loading" :refreshing="refreshing" :error="error" :report="reportQuery"
+              :applications="byVacancy" :applications-unavailable="applicationsLoading || !!applicationsError"
+              :record-application="recordApplication"
+              @page="setPage" @reset="resetFilters" @compose="draftJob = $event" />
+            <ApplicationJournal :items="applications" :groups="byVacancy" :loading="applicationsLoading"
+              :error="applicationsError" :remove="removeApplication" @retry="loadApplications" />
+            <ApplicationMail v-model:job="draftJob" :query="reportQuery" :search-busy="loading"
+              :snapshot-at="snapshot?.fetched_at"
+              @sent="mailSent" />
           </div>
         </div>
       </div>
