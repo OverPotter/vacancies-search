@@ -74,7 +74,7 @@ python3 vacancies_search.py search --keyword Python --age 7d --output python-vac
 - `--keyword` можно повторять. Вакансия должна совпасть со всеми словами.
 - `--age` принимает `24h`, `3d`, `7d` и `all`. По умолчанию `all` включает вакансии без даты.
 - `--work-mode remote`, `--english not-required`, `--location Poland` и `--location-status known` уточняют выдачу. Повторяемый `--location` допускает любое из указанных мест.
-- Для вакансий в России выдача включает удалённый или неуказанный формат. Объявления с указанным гибридом или офисом пропускаются, даже если среди вариантов есть удалёнка.
+- Для вакансий в России выдача включает удалённый или неуказанный формат. Объявления с указанным гибридом или офисом пропускаются, даже если среди вариантов есть удалёнка. Для `@job_python` доступны все опубликованные форматы с учётом выбранного фильтра.
 - `--format json`, `--format csv` и `--format table` меняют формат. `--limit` ограничивает число вакансий.
 - `python3 vacancies_search.py search --kind freelance --keyword Python --age 7d` ищет проекты и подработки. Применяйте `--engagement project` для проектов и `--payment hourly` для объявлений с явной почасовой оплатой.
 - `python3 vacancies_search.py sources` показывает источники. Используйте повторяемый `--source`, чтобы выбрать конкретные, например `--source habr --source telegram:job_python --source greenhouse:gitlab`. Для своих источников есть `--telegram https://t.me/CHANNEL` и `--rss URL`.

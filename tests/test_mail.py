@@ -335,6 +335,39 @@ class MailTests(TestCase):
         self.assertEqual(store.template("ru")["body"], "Старый шаблон")
         self.assertTrue(store.template("en")["body"].startswith("Dear"))
 
+    def test_job_python_hybrid_and_office_with_published_contacts_appear_in_smtp_preview(self):
+        jobs = [
+            replace(
+                JOB, source="telegram:job_python", url=f"https://t.me/job_python/{index}",
+                location=f"{workplace} (Нижний Новгород)", work_mode=mode, published_at=self.now,
+                description=f"Полная занятость\nФормат работы: {workplace}\nКонтакты: {address}",
+            )
+            for index, (workplace, mode, address) in enumerate((
+                ("гибрид", "hybrid", "hybrid@example.test"),
+                ("офис", "office", "office@example.test"),
+            ), start=1)
+        ]
+        snapshot = VacancySnapshot(jobs, {}, ("telegram:job_python",), self.now)
+
+        class Search:
+            def collect(self, _):
+                return snapshot
+
+        self.store.save_resume("resume.pdf", PDF)
+        with patch.object(SmtpSettings, "from_env", return_value=SETTINGS), TestClient(
+            create_app(self.db, service_factory=lambda _: Search()), base_url="http://localhost",
+        ) as client:
+            query = "?source=telegram:job_python&keyword=Python&age=3d"
+            search = client.get("/api/search" + query).raise_for_status().json()
+            self.assertEqual({job["application_email"] for job in search["jobs"]},
+                             {"hybrid@example.test", "office@example.test"})
+            preview = client.post("/api/mail/batch/preview" + query).raise_for_status().json()
+            self.assertEqual({item["recipient"] for item in preview["items"]},
+                             {"hybrid@example.test", "office@example.test"})
+            office = client.post("/api/mail/batch/preview" + query + "&work_mode=office").raise_for_status().json()
+            self.assertEqual([item["recipient"] for item in office["items"]], ["office@example.test"])
+            self.assertEqual(self.store.list(), [])
+
     def test_batch_uses_all_filtered_pages_and_requires_current_preview(self):
         def dated_job(number, hours, **fields):
             fields.setdefault("description", "Ищем разработчика веб-сервисов в продуктовую команду.")
