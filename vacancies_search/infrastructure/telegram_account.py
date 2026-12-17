@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -78,10 +79,16 @@ class TelegramAccount:
     def request_code(self, api_id: str = "", api_hash: str = "", phone: str = "") -> dict:
         from telethon.sessions import MemorySession
 
-        settings = (TelegramSettings.from_values(self.directory, api_id, api_hash, phone)
-                    if api_id or api_hash or phone else TelegramSettings.from_env(self.directory))
+        if not api_id and not api_hash:
+            env_api_id = os.getenv("VACANCIES_TELEGRAM_API_ID", "").strip()
+            env_api_hash = os.getenv("VACANCIES_TELEGRAM_API_HASH", "").strip()
+            env_phone = os.getenv("VACANCIES_TELEGRAM_PHONE", "").strip()
+            settings = TelegramSettings.from_values(self.directory, env_api_id, env_api_hash,
+                                                    phone or env_phone)
+        else:
+            settings = TelegramSettings.from_values(self.directory, api_id, api_hash, phone)
         if settings is None:
-            raise ValueError("Настройте VACANCIES_TELEGRAM_API_ID, VACANCIES_TELEGRAM_API_HASH и VACANCIES_TELEGRAM_PHONE.")
+            raise ValueError("Настройте VACANCIES_TELEGRAM_API_ID и VACANCIES_TELEGRAM_API_HASH в env и укажите номер телефона.")
         with self._lock:
             if self.profile():
                 raise ValueError("Личный аккаунт Telegram уже подключён.")

@@ -57,7 +57,7 @@ async function remove(item: Application) {
       </dl>
       <p v-if="!groups.size" class="journal-message">После отклика нажмите «Записать отклик» в карточке и выберите канал.</p>
       <p v-if="removalError" class="journal-message application-error" role="alert">{{ removalError }}</p>
-      <details v-if="groups.size" class="application-list">
+      <details v-if="groups.size" class="application-list" open>
         <summary>{{ freelance ? 'Заказы с откликом' : 'Вакансии с откликом' }}</summary>
         <ul class="journal-list">
           <li v-for="[key, entries] in groups" :key="key" class="journal-vacancy">

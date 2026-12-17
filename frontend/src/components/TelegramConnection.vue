@@ -11,6 +11,7 @@ const emit = defineEmits<{ connected: [] }>()
 const connection = shallowRef<Connection | null>(null)
 const step = shallowRef<Step>('closed')
 const field = shallowRef<HTMLInputElement | null>(null)
+const phone = shallowRef('')
 const code = shallowRef('')
 const password = shallowRef('')
 const ticket = shallowRef('')
@@ -36,6 +37,7 @@ async function changeStep(value: Step) {
 
 function close() {
   ticket.value = ''
+  phone.value = ''
   code.value = ''
   password.value = ''
   void changeStep('closed')
@@ -44,7 +46,7 @@ function close() {
 async function send() {
   if (busy.value || step.value === 'closed') return
   const routes = {
-    credentials: { url: 'request-code', body: {} },
+    credentials: { url: 'request-code', body: { phone: phone.value.trim() } },
     code: { url: 'verify-code', body: { code: code.value.trim(), ticket: ticket.value } },
     password: { url: 'verify-password', body: { password: password.value, ticket: ticket.value } },
   }
@@ -101,7 +103,11 @@ watch(() => props.deliveryReady, () => { void refresh() })
 
     <form v-if="step !== 'closed'" class="mail-form telegram-connection-form" @submit.prevent="send">
       <template v-if="step === 'credentials'">
-        <p>Данные Telegram уже настроены в env. Нажмите кнопку, чтобы получить код входа.</p>
+        <p>API ID и API Hash берутся из env. Укажите номер телефона, чтобы получить код входа.</p>
+        <label>Номер телефона
+          <input ref="field" v-model="phone" type="tel" autocomplete="tel" placeholder="+375…"
+            minlength="8" maxlength="16" required />
+        </label>
       </template>
       <label v-else-if="step === 'code'">Код из Telegram
         <input ref="field" v-model="code" inputmode="numeric" autocomplete="one-time-code"
