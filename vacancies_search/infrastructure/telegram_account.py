@@ -75,10 +75,13 @@ class TelegramAccount:
             with suppress(Exception):
                 await client.disconnect()
 
-    def request_code(self, api_id: str, api_hash: str, phone: str) -> dict:
+    def request_code(self, api_id: str = "", api_hash: str = "", phone: str = "") -> dict:
         from telethon.sessions import MemorySession
 
-        settings = TelegramSettings.from_values(self.directory, api_id, api_hash, phone)
+        settings = (TelegramSettings.from_values(self.directory, api_id, api_hash, phone)
+                    if api_id or api_hash or phone else TelegramSettings.from_env(self.directory))
+        if settings is None:
+            raise ValueError("Настройте VACANCIES_TELEGRAM_API_ID, VACANCIES_TELEGRAM_API_HASH и VACANCIES_TELEGRAM_PHONE.")
         with self._lock:
             if self.profile():
                 raise ValueError("Личный аккаунт Telegram уже подключён.")

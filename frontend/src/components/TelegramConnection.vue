@@ -11,9 +11,6 @@ const emit = defineEmits<{ connected: [] }>()
 const connection = shallowRef<Connection | null>(null)
 const step = shallowRef<Step>('closed')
 const field = shallowRef<HTMLInputElement | null>(null)
-const apiId = shallowRef('')
-const apiHash = shallowRef('')
-const phone = shallowRef('')
 const code = shallowRef('')
 const password = shallowRef('')
 const ticket = shallowRef('')
@@ -39,9 +36,6 @@ async function changeStep(value: Step) {
 
 function close() {
   ticket.value = ''
-  apiId.value = ''
-  apiHash.value = ''
-  phone.value = ''
   code.value = ''
   password.value = ''
   void changeStep('closed')
@@ -50,9 +44,7 @@ function close() {
 async function send() {
   if (busy.value || step.value === 'closed') return
   const routes = {
-    credentials: {
-      url: 'request-code', body: { api_id: apiId.value.trim(), api_hash: apiHash.value.trim(), phone: phone.value.trim() },
-    },
+    credentials: { url: 'request-code', body: {} },
     code: { url: 'verify-code', body: { code: code.value.trim(), ticket: ticket.value } },
     password: { url: 'verify-password', body: { password: password.value, ticket: ticket.value } },
   }
@@ -67,7 +59,6 @@ async function send() {
     if (!response.ok) {
       throw new Error(typeof result.detail === 'string' ? result.detail : 'Не удалось подключить Telegram.')
     }
-    apiHash.value = ''
     code.value = ''
     password.value = ''
     if (result.stage === 'connected') {
@@ -110,17 +101,7 @@ watch(() => props.deliveryReady, () => { void refresh() })
 
     <form v-if="step !== 'closed'" class="mail-form telegram-connection-form" @submit.prevent="send">
       <template v-if="step === 'credentials'">
-        <p>Получите API ID и API Hash в разделе API development tools. <a href="https://my.telegram.org/"
-          target="_blank" rel="noopener noreferrer">Открыть my.telegram.org ↗</a></p>
-        <label>API ID
-          <input ref="field" v-model="apiId" inputmode="numeric" pattern="[0-9]{1,10}" maxlength="10" required />
-        </label>
-        <label>API Hash
-          <input v-model="apiHash" type="password" autocomplete="off" minlength="32" maxlength="32" required />
-        </label>
-        <label>Номер телефона
-          <input v-model="phone" type="tel" autocomplete="tel" placeholder="+375…" maxlength="16" required />
-        </label>
+        <p>Данные Telegram уже настроены в env. Нажмите кнопку, чтобы получить код входа.</p>
       </template>
       <label v-else-if="step === 'code'">Код из Telegram
         <input ref="field" v-model="code" inputmode="numeric" autocomplete="one-time-code"

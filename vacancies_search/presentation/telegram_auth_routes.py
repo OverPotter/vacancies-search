@@ -15,9 +15,9 @@ _AuthModel = TypeVar("_AuthModel", bound=BaseModel)
 
 
 class LoginInput(BaseModel):
-    api_id: str = Field(max_length=10)
-    api_hash: SecretStr = Field(min_length=32, max_length=32)
-    phone: SecretStr = Field(min_length=8, max_length=16)
+    api_id: str = Field(default="", max_length=10)
+    api_hash: SecretStr = Field(default=SecretStr(""), max_length=32)
+    phone: SecretStr = Field(default=SecretStr(""), max_length=16)
 
 
 class CodeInput(BaseModel):
