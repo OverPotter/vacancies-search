@@ -18,6 +18,9 @@ from vacancies_search.domain.mail import DeliveryError, QueuedMail
 from vacancies_search.domain.telegram import TELEGRAM_BOT_APPLICATION
 
 
+TELEGRAM_USERNAME_ALIASES = {"oksana_sourcer": "oksana_sunn"}
+
+
 def write_private(path: Path, text: str) -> None:
     temporary = None
     try:
@@ -164,7 +167,14 @@ class TelegramSettings:
                 self.authorized_file.unlink(missing_ok=True)
                 raise DeliveryError("failed", "Сессия истекла. Подключите аккаунт Telegram заново.")
             try:
-                entity = await asyncio.wait_for(client.get_entity(mail.recipient), timeout=20)
+                recipient = mail.recipient.removeprefix("@").casefold()
+                try:
+                    entity = await asyncio.wait_for(client.get_entity(mail.recipient), timeout=20)
+                except (errors.UsernameNotOccupiedError, errors.UsernameInvalidError):
+                    alias = TELEGRAM_USERNAME_ALIASES.get(recipient)
+                    if not alias:
+                        raise
+                    entity = await asyncio.wait_for(client.get_entity(alias), timeout=20)
             except ValueError as error:
                 raise DeliveryError("failed", "Telegram не нашёл этот контакт. Проверьте адрес в вакансии.") from error
             account_id = self.account_id()
