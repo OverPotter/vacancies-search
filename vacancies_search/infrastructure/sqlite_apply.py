@@ -16,7 +16,7 @@ from vacancies_search.domain.models import Job
 from .apply_pages import direct_options, inspect_page, supported_page
 
 
-CONTACT_CACHE_VERSION = "contacts-v2:"
+CONTACT_CACHE_VERSION = "contacts-v3:"
 
 
 class PublicApplications:
