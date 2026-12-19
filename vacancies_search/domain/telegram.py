@@ -66,6 +66,8 @@ def published_telegram_url(description: str) -> str:
                 previous_was_heading = False
                 continue
             marker = _CONTACT_LINE.search(line)
+            if not marker and re.search(r"(?i)telegram\s*:", line):
+                marker = re.search(r"telegram\s*:", line)
             if marker or previous_was_heading:
                 for match in _MENTION.finditer(line):
                     value = match[0].rstrip(".,!;")
