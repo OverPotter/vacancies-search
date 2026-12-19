@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from vacancies_search.domain.apply import https_url
 from vacancies_search.domain.models import AGE_WINDOWS, Job, SearchRequest
 from vacancies_search.domain.policies import detect_work_mode, detect_work_modes
-from vacancies_search.domain.telegram import published_telegram_url, telegram_contact_url
+from vacancies_search.domain.telegram import published_telegram_url, telegram_contact_url, telegram_username
 from .http import open_url
 from .telegram_delivery import TelegramSettings
 from .normalization import clean_text, mailto_address, parse_datetime
@@ -271,7 +271,8 @@ class PrivateTelegramSource:
             oldest = now - timedelta(hours=AGE_WINDOWS.get(request.age, 168))
             jobs = []
             async for message in client.iter_messages(entity, limit=300):
-                text = clean_text(message.message or "")
+                lines = [clean_text(line) for line in (message.message or "").splitlines()]
+                text = "\n".join(line for line in lines if line)
                 if not text or not JOB_SIGNALS.search(text) or NON_VACANCY.search(text):
                     continue
                 published = message.date
@@ -285,10 +286,11 @@ class PrivateTelegramSource:
                 contact = published_telegram_url(text)
                 if not contact:
                     links = []
-                    for entity in message.entities or ():
-                        target = getattr(entity, "url", "")
+                    for message_entity in message.entities or ():
+                        target = getattr(message_entity, "url", "")
                         if target and (telegram := telegram_contact_url(target)):
-                            links.append(telegram)
+                            if not telegram_username(telegram).endswith("bot"):
+                                links.append(telegram)
                     if len(set(links)) == 1:
                         contact = links[0]
                 private_id = str(entity.id).removeprefix("-100")
