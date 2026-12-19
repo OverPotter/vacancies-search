@@ -283,6 +283,14 @@ class PrivateTelegramSource:
                 title = TITLE_PREFIX.sub("", title)[:180]
                 emails = re.findall(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", text, re.I)
                 contact = published_telegram_url(text)
+                if not contact:
+                    links = []
+                    for entity in message.entities or ():
+                        target = getattr(entity, "url", "")
+                        if target and (telegram := telegram_contact_url(target)):
+                            links.append(telegram)
+                    if len(set(links)) == 1:
+                        contact = links[0]
                 private_id = str(entity.id).removeprefix("-100")
                 jobs.append(Job(
                     source=self.name, title=title, company="",
