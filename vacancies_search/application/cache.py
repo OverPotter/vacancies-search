@@ -48,7 +48,7 @@ class CachedSearch:
     ) -> CachedSnapshot:
         keywords = tuple(dict.fromkeys(" ".join(term.split()) for term in request.keywords if term.strip()))
         names = [source.name for source in sources]
-        scope = [5, [term.casefold() for term in keywords], names, self.scope]
+        scope = [6, [term.casefold() for term in keywords], names, self.scope]
         if request.kind != "vacancies":
             scope.append(request.kind)
         if "hh" in names:
