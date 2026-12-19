@@ -258,15 +258,15 @@ class PrivateTelegramSource:
         client = settings._client()
         try:
             await client.connect()
-            try:
-                updates = await client(ImportChatInviteRequest(self.invite))
-                entity = updates.chats[0]
-            except errors.UserAlreadyParticipantError:
-                dialogs = await client.get_dialogs()
-                entity = next((dialog.entity for dialog in dialogs
-                               if getattr(dialog.entity, "title", "").startswith("Python Jobs | Работа")), None)
-                if entity is None:
-                    raise ValueError("приватный Telegram-канал не найден в диалогах аккаунта")
+            dialogs = await client.get_dialogs()
+            entity = next((dialog.entity for dialog in dialogs
+                           if "Python Jobs" in getattr(dialog.entity, "title", "")), None)
+            if entity is None:
+                try:
+                    updates = await client(ImportChatInviteRequest(self.invite))
+                    entity = updates.chats[0]
+                except errors.UserAlreadyParticipantError:
+                    raise ValueError("приватный Telegram-канал не найден в диалогах аккаунта") from None
             now = datetime.now(timezone.utc)
             oldest = now - timedelta(hours=AGE_WINDOWS.get(request.age, 168))
             jobs = []
