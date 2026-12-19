@@ -73,7 +73,8 @@ def published_telegram_url(description: str) -> str:
                     value = match[0].rstrip(".,!;")
                     if value.startswith("@"):
                         prefix = line[max(0, match.start() - 96):match.start()]
-                        if _OTHER_NETWORK.search(prefix) or not (previous_was_heading or _CONTACT_LINE.search(prefix)):
+                        if _OTHER_NETWORK.search(prefix) or not (
+                                previous_was_heading or _CONTACT_LINE.search(prefix) or re.search(r"(?i)telegram\s*:", prefix)):
                             continue
                     if url := telegram_contact_url(value):
                         handle = telegram_username(url)
