@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import asyncio
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from html import unescape
@@ -13,6 +15,7 @@ from vacancies_search.domain.models import AGE_WINDOWS, Job, SearchRequest
 from vacancies_search.domain.policies import detect_work_mode, detect_work_modes
 from vacancies_search.domain.telegram import published_telegram_url, telegram_contact_url
 from .http import open_url
+from .telegram_delivery import TelegramSettings
 from .normalization import clean_text, mailto_address, parse_datetime
 
 
@@ -228,6 +231,69 @@ class TelegramSource:
             apply_url=next(iter(post.apply_links)) if len(post.apply_links) == 1 else "",
             tags=tuple(dict.fromkeys(re.findall(r"(?<!\w)#([\w+]+)", text))),
         )
+
+
+class PrivateTelegramSource:
+    def __init__(self, directory, invite: str, name: str):
+        value = invite.removeprefix("https://t.me/+").removeprefix("t.me/+").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            raise ValueError(f"некорректная Telegram invite-ссылка: {invite!r}")
+        self.invite = value
+        self.directory = directory
+        self.name = f"telegram:{name}"
+
+    def fetch(self, request: SearchRequest) -> Iterable[Job]:
+        try:
+            settings = TelegramSettings.load(self.directory)
+        except ValueError:
+            settings = None
+        if not settings or not settings.status()[0]:
+            raise ValueError("личный аккаунт Telegram не подключён")
+        return asyncio.run(self._fetch(settings, request))
+
+    async def _fetch(self, settings: TelegramSettings, request: SearchRequest) -> list[Job]:
+        from telethon.tl.functions.messages import ImportChatInviteRequest
+        from telethon import errors
+
+        client = settings._client()
+        try:
+            await client.connect()
+            try:
+                updates = await client(ImportChatInviteRequest(self.invite))
+                entity = updates.chats[0]
+            except errors.UserAlreadyParticipantError:
+                dialogs = await client.get_dialogs()
+                entity = next((dialog.entity for dialog in dialogs
+                               if getattr(dialog.entity, "title", "").startswith("Python Jobs | Работа")), None)
+                if entity is None:
+                    raise ValueError("приватный Telegram-канал не найден в диалогах аккаунта")
+            now = datetime.now(timezone.utc)
+            oldest = now - timedelta(hours=AGE_WINDOWS.get(request.age, 168))
+            jobs = []
+            async for message in client.iter_messages(entity, limit=300):
+                text = clean_text(message.message or "")
+                if not text or not JOB_SIGNALS.search(text) or NON_VACANCY.search(text):
+                    continue
+                published = message.date
+                if published and published.tzinfo is None:
+                    published = published.replace(tzinfo=timezone.utc)
+                if request.age != "all" and published and published < oldest:
+                    break
+                title = next((line for line in text.splitlines() if clean_text(line)), "Вакансия")
+                title = TITLE_PREFIX.sub("", title)[:180]
+                emails = re.findall(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", text, re.I)
+                contact = published_telegram_url(text)
+                private_id = str(entity.id).removeprefix("-100")
+                jobs.append(Job(
+                    source=self.name, title=title, company="",
+                    url=f"https://t.me/c/{private_id}/{message.id}", description=text,
+                    published_at=published, application_email=emails[0] if len(set(emails)) == 1 else "",
+                    apply_url=contact, tags=tuple(dict.fromkeys(re.findall(r"(?<!\w)#([\w+]+)", text))),
+                ))
+            return jobs
+        finally:
+            with suppress(Exception):
+                await client.disconnect()
 
 
 class FreelanceTelegramSource(TelegramSource):

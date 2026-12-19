@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+import os
+from pathlib import Path
 from typing import Sequence
 from urllib.parse import urlsplit
 
@@ -17,7 +19,7 @@ from .job_boards import (
     ArbeitnowSource, HhSource, HimalayasSource, JobicySource,
     RemoteOkSource, RemotiveSource, TrudVsemSource,
 )
-from .telegram import FreelanceTelegramSource, TelegramSource
+from .telegram import FreelanceTelegramSource, PrivateTelegramSource, TelegramSource
 
 
 PUBLIC_SOURCES = {
@@ -42,7 +44,9 @@ DEFAULT_TELEGRAM = (
     "job_python", "pythonrabota", "workingincrypto", "python_vakansii_jobs", "jobs404",
     "remote_python_jobs", "dev_jobs_remote",
 )
-DEFAULT_SOURCES = (*PUBLIC_SOURCES, *(f"telegram:{channel}" for channel in DEFAULT_TELEGRAM))
+PRIVATE_TELEGRAM_INVITE = "rEFRM0YtZRUyYzli"
+PRIVATE_TELEGRAM_SOURCE = "telegram:it_match_private"
+DEFAULT_SOURCES = (*PUBLIC_SOURCES, *(f"telegram:{channel}" for channel in DEFAULT_TELEGRAM), PRIVATE_TELEGRAM_SOURCE)
 FREELANCE_SOURCES = {
     "freelancehunt": FreelancehuntSource(),
     "freelance_ru": FreelanceRuSource(),
@@ -75,6 +79,10 @@ def select_sources(names: Sequence[str], *, kind: str = "vacancies") -> list[Vac
         if name in FREELANCE_SOURCES:
             raise ValueError(f"для {name!r} выберите режим freelance")
         if provider == "telegram" and board:
+            if name == PRIVATE_TELEGRAM_SOURCE:
+                directory = Path(os.getenv("VACANCIES_TELEGRAM_SESSION_DIR", ".cache"))
+                sources.append(PrivateTelegramSource(directory, PRIVATE_TELEGRAM_INVITE, "it_match_private"))
+                continue
             sources.append(TelegramSource(board))
             continue
         if provider not in ATS_SOURCES or not re.fullmatch(r"[a-zA-Z0-9_-]+", board):
