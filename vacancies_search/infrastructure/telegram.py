@@ -274,7 +274,8 @@ class PrivateTelegramSource:
             async for message in client.iter_messages(entity, limit=300):
                 lines = [clean_text(line) for line in (message.message or "").splitlines()]
                 text = "\n".join(line for line in lines if line)
-                if not text or not JOB_SIGNALS.search(text) or NON_VACANCY.search(text):
+                if not text or (not JOB_SIGNALS.search(text) and not re.search(r"(?im)^тип занятости\s*:", text)) \
+                        or NON_VACANCY.search(text):
                     continue
                 published = message.date
                 if published and published.tzinfo is None:
