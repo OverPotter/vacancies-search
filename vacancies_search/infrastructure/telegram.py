@@ -168,7 +168,7 @@ class TelegramSource:
                 if channel.lower() != self.channel or not number.isdecimal() or number in seen:
                     continue
                 seen.add(number)
-                if job := self._job(post, number):
+                if job := self._job(post, number, request):
                     yield job
             if not parser.before.isdecimal() or parser.before == before:
                 return
@@ -176,10 +176,14 @@ class TelegramSource:
                 return
             before = parser.before
 
-    def _job(self, post: _Post, number: str) -> Optional[Job]:
+    def _job(self, post: _Post, number: str, request: SearchRequest = SearchRequest()) -> Optional[Job]:
         lines = [text for raw in "".join(post.parts).splitlines() if (text := clean_text(raw))]
         text = "\n".join(lines)
-        if not lines or not JOB_SIGNALS.search(text) or NON_VACANCY.search(text):
+        if not lines or NON_VACANCY.search(text):
+            return None
+        if request.keywords and not any(keyword.casefold() in text.casefold() for keyword in request.keywords):
+            return None
+        if not request.keywords and not JOB_SIGNALS.search(text):
             return None
 
         content = [line for line in lines if not TAG_LINE.match(line)]
@@ -274,8 +278,11 @@ class PrivateTelegramSource:
             async for message in client.iter_messages(entity, limit=300):
                 lines = [clean_text(line) for line in (message.message or "").splitlines()]
                 text = "\n".join(line for line in lines if line)
-                if not text or (not JOB_SIGNALS.search(text) and not re.search(r"(?im)^(?:тип занятости|контакты|стек технологий)\s*:", text)) \
-                        or NON_VACANCY.search(text):
+                if not text or NON_VACANCY.search(text):
+                    continue
+                if request.keywords and not any(keyword.casefold() in text.casefold() for keyword in request.keywords):
+                    continue
+                if not request.keywords and not JOB_SIGNALS.search(text):
                     continue
                 published = message.date
                 if published and published.tzinfo is None:
@@ -309,11 +316,13 @@ class PrivateTelegramSource:
 
 
 class FreelanceTelegramSource(TelegramSource):
-    def _job(self, post: _Post, number: str) -> Optional[Job]:
+    def _job(self, post: _Post, number: str, request: SearchRequest = SearchRequest()) -> Optional[Job]:
         lines = [text for raw in "".join(post.parts).splitlines()
                  if (text := clean_text(raw).strip(" ‼️🆕🚀📌"))]
         text = "\n".join(lines)
         if not lines or NON_VACANCY.search(text) or OFFERS_SERVICES.search(text):
+            return None
+        if request.keywords and not any(keyword.casefold() in text.casefold() for keyword in request.keywords):
             return None
         part_time = bool(PART_TIME.search(text))
         hourly = bool(HOURLY.search(text))
