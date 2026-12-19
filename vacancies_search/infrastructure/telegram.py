@@ -260,7 +260,8 @@ class PrivateTelegramSource:
             await client.connect()
             dialogs = await client.get_dialogs()
             entity = next((dialog.entity for dialog in dialogs
-                           if "Python Jobs" in getattr(dialog.entity, "title", "")), None)
+                           if getattr(dialog.entity, "title", "") ==
+                           "Python Jobs | Работа | Вакансии | Удалёнка | [IT MATCH]"), None)
             if entity is None:
                 try:
                     updates = await client(ImportChatInviteRequest(self.invite))
