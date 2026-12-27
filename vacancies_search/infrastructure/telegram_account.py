@@ -113,7 +113,9 @@ class TelegramAccount:
             raise ValueError("Настройте VACANCIES_TELEGRAM_API_ID и VACANCIES_TELEGRAM_API_HASH в env и укажите номер телефона.")
         with self._lock:
             if self.profile():
-                raise ValueError("Личный аккаунт Telegram уже подключён.")
+                ready, _ = self.status()
+                if ready:
+                    raise ValueError("Личный аккаунт Telegram уже подключён.")
             pending = PendingLogin(settings, MemorySession())
             asyncio.run(self._request(pending))
             self._pending = pending
