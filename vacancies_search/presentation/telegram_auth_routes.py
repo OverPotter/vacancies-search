@@ -54,6 +54,12 @@ def telegram_auth_routes(account: TelegramAccount) -> APIRouter:
         ready, detail = account.status()
         return {"profile": account.profile(), "ready": ready, "detail": detail}
 
+    @router.delete("")
+    def disconnect(response: Response):
+        response.headers.update(_NO_STORE)
+        account.disconnect()
+        return {"disconnected": True}
+
     @router.post("/request-code")
     async def request_code(request: Request, response: Response):
         response.headers.update(_NO_STORE)

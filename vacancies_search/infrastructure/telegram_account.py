@@ -75,6 +75,15 @@ class TelegramAccount:
             raise DeliveryError("failed", "Сначала подключите Telegram.")
         settings.send(mail, bind_recipient)
 
+    def disconnect(self) -> None:
+        settings = TelegramSettings.load(self.directory)
+        if not settings:
+            return
+        with settings.lock():
+            settings.session.with_suffix(".session").unlink(missing_ok=True)
+            settings.authorized_file.unlink(missing_ok=True)
+            settings.pause_file.unlink(missing_ok=True)
+
     @asynccontextmanager
     async def _client(self, pending: PendingLogin):
         from telethon import errors
@@ -116,8 +125,9 @@ class TelegramAccount:
                 ready, _ = self.status()
                 if ready:
                     raise ValueError("Личный аккаунт Telegram уже подключён.")
-            pending = PendingLogin(settings, MemorySession())
-            asyncio.run(self._request(pending))
+            with settings.lock():
+                pending = PendingLogin(settings, MemorySession())
+                asyncio.run(self._request(pending))
             self._pending = pending
             return {"stage": pending.stage, "ticket": pending.ticket}
 
@@ -136,12 +146,13 @@ class TelegramAccount:
             if pending.expires_at <= time.monotonic():
                 self._pending = None
                 raise ValueError("Вход устарел. Запросите новый код.")
-            me = asyncio.run(self._verify(pending, secret))
-            if pending.stage == "password" and me is None:
-                return {"stage": pending.stage, "ticket": ticket}
-            self._activate(pending, me)
-            self._pending = None
-            return {"stage": "connected"}
+            with pending.settings.lock():
+                me = asyncio.run(self._verify(pending, secret))
+                if pending.stage == "password" and me is None:
+                    return {"stage": pending.stage, "ticket": ticket}
+                self._activate(pending, me)
+                self._pending = None
+                return {"stage": "connected"}
 
     async def _verify(self, pending: PendingLogin, secret: str):
         from telethon import errors

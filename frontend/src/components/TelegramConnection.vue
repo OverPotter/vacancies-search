@@ -79,6 +79,20 @@ async function send() {
   }
 }
 
+async function disconnect() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const response = await fetch('/api/telegram/auth', { method: 'DELETE' })
+    if (!response.ok) throw new Error('Не удалось отключить Telegram.')
+    await refresh()
+  } catch (reason) {
+    error.value = reason instanceof Error ? reason.message : 'Не удалось отключить Telegram.'
+  } finally {
+    busy.value = false
+  }
+}
+
 onMounted(refresh)
 watch(() => props.deliveryReady, () => { void refresh() })
 </script>
@@ -99,6 +113,8 @@ watch(() => props.deliveryReady, () => { void refresh() })
       </div>
       <button v-if="step === 'closed' && (!connection?.profile || !connection.ready)" class="button" type="button"
         @click="changeStep('credentials')">{{ connection?.profile ? 'Переподключить Telegram' : 'Подключить Telegram' }}</button>
+      <button v-if="step === 'closed' && connection?.profile" class="text-button" type="button" :disabled="busy"
+        @click="disconnect">Отключить сессию</button>
     </div>
 
     <form v-if="step !== 'closed'" class="mail-form telegram-connection-form" @submit.prevent="send">
