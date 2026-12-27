@@ -326,6 +326,7 @@ h2 { font-size: 16px; line-height: 24px; font-weight: 500; }
 .telegram-connection-header { justify-content: space-between; }
 .telegram-connection-header p { color: var(--muted); font-size: 13px; margin-top: 4px; }
 .telegram-connection-header .telegram-profile { color: var(--success); }
+.telegram-connection-header .telegram-profile-invalid { color: var(--error); }
 .telegram-connection-header .telegram-warning { color: var(--warning); }
 .telegram-connection .telegram-connection-form { padding: 14px 0 0; max-width: 420px; }
 .mail-resume input[hidden] { display: none; }

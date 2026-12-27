@@ -88,8 +88,8 @@ watch(() => props.deliveryReady, () => { void refresh() })
     <div class="telegram-connection-header mail-actions">
       <div>
         <strong>Личный Telegram</strong>
-        <p v-if="connection?.profile" class="telegram-profile" role="status">
-          Подключён
+        <p v-if="connection?.profile" :class="connection.ready ? 'telegram-profile' : 'telegram-profile telegram-profile-invalid'" role="status">
+          {{ connection.ready ? 'Подключён' : 'Сессия недействительна' }}
           <span v-if="connection.profile.name"> · {{ connection.profile.name }}</span>
           <span v-if="connection.profile.username"> · @{{ connection.profile.username }}</span>
           <span v-if="!connection.profile.username"> · номер •••• {{ connection.profile.phone_tail }}</span>
