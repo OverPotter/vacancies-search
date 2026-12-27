@@ -132,10 +132,15 @@ class TelegramSettings:
         self.session.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.session.parent.chmod(0o700)
         with self.session.with_suffix(".lock").open("a") as handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise ValueError("Сессия Telegram открыта другим процессом. Повторите позже.") from error
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError as error:
+                    if time.monotonic() >= deadline:
+                        raise ValueError("Сессия Telegram занята отправкой. Повторите переподключение через несколько секунд.") from error
+                    time.sleep(0.25)
             yield
 
     def _client(self, session=None):
