@@ -76,13 +76,15 @@ class TelegramAccount:
         settings.send(mail, bind_recipient)
 
     def disconnect(self) -> None:
-        settings = TelegramSettings.load(self.directory)
-        if not settings:
-            return
-        with settings.lock():
-            settings.session.with_suffix(".session").unlink(missing_ok=True)
-            settings.authorized_file.unlink(missing_ok=True)
-            settings.pause_file.unlink(missing_ok=True)
+        self._pending = None
+        telegram_dir = self.directory / "telegram"
+        for path in (
+            telegram_dir / "applicant.session",
+            telegram_dir / "applicant.authorized",
+            telegram_dir / "applicant.pause",
+            telegram_dir / "applicant.lock",
+        ):
+            path.unlink(missing_ok=True)
 
     @asynccontextmanager
     async def _client(self, pending: PendingLogin):
