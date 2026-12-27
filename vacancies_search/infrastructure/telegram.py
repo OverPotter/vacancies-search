@@ -245,6 +245,7 @@ class PrivateTelegramSource:
         self.invite = value
         self.directory = directory
         self.name = f"telegram:{name}"
+        self.channel_id = -1001627075588
 
     def fetch(self, request: SearchRequest) -> Iterable[Job]:
         try:
@@ -262,16 +263,14 @@ class PrivateTelegramSource:
         client = settings._client()
         try:
             await client.connect()
-            dialogs = await client.get_dialogs()
-            entity = next((dialog.entity for dialog in dialogs
-                           if getattr(dialog.entity, "title", "") ==
-                           "Python Jobs | Работа | Вакансии | Удалёнка | [IT MATCH]"), None)
-            if entity is None:
+            try:
+                entity = await client.get_entity(self.channel_id)
+            except ValueError:
                 try:
                     updates = await client(ImportChatInviteRequest(self.invite))
                     entity = updates.chats[0]
                 except errors.UserAlreadyParticipantError:
-                    raise ValueError("приватный Telegram-канал не найден в диалогах аккаунта") from None
+                    raise ValueError("приватный Telegram-канал не найден в аккаунте") from None
             now = datetime.now(timezone.utc)
             oldest = now - timedelta(hours=AGE_WINDOWS.get(request.age, 168))
             jobs = []
