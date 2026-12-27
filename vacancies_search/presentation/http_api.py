@@ -168,7 +168,7 @@ def create_app(
         workers.append(asyncio.create_task(send_queue(
             telegram_outgoing,
             lambda mail: telegram.send(mail, telegram_outgoing.bind_telegram_recipient),
-            15, ready=lambda: telegram_status()[0],
+            15, ready=telegram.delivery_ready,
         )))
         try:
             yield

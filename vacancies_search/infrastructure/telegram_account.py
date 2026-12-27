@@ -75,6 +75,13 @@ class TelegramAccount:
             raise DeliveryError("failed", "Сначала подключите Telegram.")
         settings.send(mail, bind_recipient)
 
+    def delivery_ready(self) -> bool:
+        try:
+            settings = TelegramSettings.load(self.directory)
+            return bool(settings and settings.status()[0])
+        except (OSError, ValueError):
+            return False
+
     def disconnect(self) -> None:
         self._pending = None
         telegram_dir = self.directory / "telegram"
