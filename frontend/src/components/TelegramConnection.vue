@@ -111,10 +111,12 @@ watch(() => props.deliveryReady, () => { void refresh() })
         <p v-else-if="connection">Аккаунт не подключён</p>
         <p v-if="connection?.profile && !connection.ready" class="telegram-warning" role="status">{{ connection.detail }}</p>
       </div>
-      <button v-if="step === 'closed' && (!connection?.profile || !connection.ready)" class="button" type="button"
-        @click="changeStep('credentials')">{{ connection?.profile ? 'Переподключить Telegram' : 'Подключить Telegram' }}</button>
-      <button v-if="step === 'closed' && connection?.profile" class="text-button" type="button" :disabled="busy"
-        @click="disconnect">Отключить сессию</button>
+      <div v-if="step === 'closed'" class="telegram-connection-actions">
+        <button v-if="!connection?.profile || !connection.ready" class="button" type="button"
+          @click="changeStep('credentials')">{{ connection?.profile ? 'Переподключить Telegram' : 'Подключить Telegram' }}</button>
+        <button v-if="connection?.profile" class="button telegram-disconnect" type="button" :disabled="busy"
+          @click="disconnect">Отключить сессию</button>
+      </div>
     </div>
 
     <form v-if="step !== 'closed'" class="mail-form telegram-connection-form" @submit.prevent="send">
