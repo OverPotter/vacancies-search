@@ -180,21 +180,20 @@ class TelegramAccount:
         session = pending.session
         if not me or me.bot or me.phone != settings.phone.removeprefix("+") or not session.auth_key:
             raise ValueError("Telegram не подтвердил сессию указанного личного аккаунта.")
-        with settings.lock():
-            if self.profile():
-                raise ValueError("Личный аккаунт Telegram уже подключён другим процессом.")
-            with NamedTemporaryFile(dir=settings.session.parent, suffix=".session", delete=False) as handle:
-                temporary = Path(handle.name)
+        if self.profile():
+            raise ValueError("Личный аккаунт Telegram уже подключён другим процессом.")
+        with NamedTemporaryFile(dir=settings.session.parent, suffix=".session", delete=False) as handle:
+            temporary = Path(handle.name)
+        try:
+            stored = SQLiteSession(str(temporary))
             try:
-                stored = SQLiteSession(str(temporary))
-                try:
-                    stored.set_dc(session.dc_id, session.server_address, session.port)
-                    stored.auth_key = session.auth_key
-                    stored.save()
-                finally:
-                    stored.close()
-                temporary.replace(settings.session.with_suffix(".session"))
-                settings.save()
-                settings.authorize(me)
+                stored.set_dc(session.dc_id, session.server_address, session.port)
+                stored.auth_key = session.auth_key
+                stored.save()
             finally:
-                temporary.unlink(missing_ok=True)
+                stored.close()
+            temporary.replace(settings.session.with_suffix(".session"))
+            settings.save()
+            settings.authorize(me)
+        finally:
+            temporary.unlink(missing_ok=True)
