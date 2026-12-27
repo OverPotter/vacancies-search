@@ -42,10 +42,32 @@ class TelegramAccount:
         try:
             settings = TelegramSettings.load(self.directory)
             if settings:
-                return settings.status()
+                ready, detail = settings.status()
+                if not ready:
+                    return False, detail
+                try:
+                    asyncio.run(self._check_session(settings))
+                except Exception as error:
+                    from telethon import errors
+                    if isinstance(error, (errors.AuthKeyUnregisteredError, errors.SessionRevokedError)):
+                        settings.authorized_file.unlink(missing_ok=True)
+                        return False, "Сессия Telegram недействительна. Переподключите аккаунт."
+                    return False, "Не удалось проверить Telegram-сессию. Переподключите аккаунт."
+                return True, ""
         except (OSError, ValueError):
             return False, "Проверьте локальную конфигурацию Telegram."
         return False, "Подключите личный аккаунт Telegram."
+
+    async def _check_session(self, settings: TelegramSettings) -> None:
+        client = settings._client()
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                raise ValueError("unauthorized")
+            await client.get_me()
+        finally:
+            with suppress(Exception):
+                await client.disconnect()
 
     def send(self, mail: QueuedMail, bind_recipient: Callable[[QueuedMail, int], bool]) -> None:
         settings = TelegramSettings.load(self.directory)
