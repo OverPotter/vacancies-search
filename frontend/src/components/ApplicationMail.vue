@@ -676,7 +676,7 @@ async function cancel(id: string, target: DeliveryChannel) {
     </form>
     <p v-if="error && !batchOpen" class="journal-message application-error" role="alert">{{ error }}</p>
     <p v-if="message" class="loading-line" role="status">{{ message }}</p>
-    <details v-if="outbox.length" class="application-list">
+    <details v-if="outbox.length" class="application-list" open>
       <summary>Очередь и история отправки · {{ outbox.length }}</summary>
       <ul class="journal-list">
         <li v-for="item in outbox" :key="item.id" class="journal-vacancy">

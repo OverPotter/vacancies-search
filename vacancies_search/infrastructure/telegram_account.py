@@ -125,9 +125,8 @@ class TelegramAccount:
                 ready, _ = self.status()
                 if ready:
                     raise ValueError("Личный аккаунт Telegram уже подключён.")
-            with settings.lock():
-                pending = PendingLogin(settings, MemorySession())
-                asyncio.run(self._request(pending))
+            pending = PendingLogin(settings, MemorySession())
+            asyncio.run(self._request(pending))
             self._pending = pending
             return {"stage": pending.stage, "ticket": pending.ticket}
 
@@ -146,13 +145,13 @@ class TelegramAccount:
             if pending.expires_at <= time.monotonic():
                 self._pending = None
                 raise ValueError("Вход устарел. Запросите новый код.")
+            me = asyncio.run(self._verify(pending, secret))
+            if pending.stage == "password" and me is None:
+                return {"stage": pending.stage, "ticket": ticket}
             with pending.settings.lock():
-                me = asyncio.run(self._verify(pending, secret))
-                if pending.stage == "password" and me is None:
-                    return {"stage": pending.stage, "ticket": ticket}
                 self._activate(pending, me)
-                self._pending = None
-                return {"stage": "connected"}
+            self._pending = None
+            return {"stage": "connected"}
 
     async def _verify(self, pending: PendingLogin, secret: str):
         from telethon import errors
