@@ -83,7 +83,7 @@ async function disconnect() {
   if (busy.value) return
   busy.value = true
   try {
-    const response = await fetch('/api/telegram/auth', { method: 'DELETE' })
+    const response = await fetch('/api/telegram/auth/disconnect', { method: 'POST' })
     if (!response.ok) throw new Error('Не удалось отключить Telegram.')
     await refresh()
   } catch (reason) {
