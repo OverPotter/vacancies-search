@@ -180,7 +180,7 @@ def mail_routes(
         channels = [(candidate.channel, {lang: candidate.template(lang) for lang in ("ru", "en")},
                      candidate.blocked_recipients()) for candidate in stores]
         candidates = [job for job in result.jobs if not result.is_listed_in(job, blocked)]
-        inspected = contacts.resolve(candidates, progress=progress)
+        inspected = contacts.resolve(candidates, max_pages=len(candidates), progress=progress)
         scan = {key: sum(item.status == key for item in inspected.values())
                 for key in ("checked", "pending", "unavailable")}
         scan["found"] = sum(
